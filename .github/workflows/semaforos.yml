@@ -25,14 +25,25 @@ jobs:
       - name: Instalar osmium
         run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
 
-      - name: Baixar OpenStreetMap do Sudeste (Geofabrik)
+      - name: Baixar OpenStreetMap do Sudeste
         id: geofabrik
         continue-on-error: true
         run: |
-          B=https://download.geofabrik.de/south-america/brazil
-          curl -fsSL -o sudeste.osm.pbf "$B/sudeste-latest.osm.pbf" || curl -fsSL -o sudeste.osm.pbf "$B/sudeste/sudeste-latest.osm.pbf"
-          curl -fsSL -o sudeste.poly "$B/sudeste.poly" || curl -fsSL -o sudeste.poly "$B/sudeste/sudeste.poly"
-          ls -lh sudeste.osm.pbf sudeste.poly
+          # tenta cada endereço algumas vezes; a Geofabrik às vezes recusa servidores em nuvem
+          baixar() { saida="$1"; shift; for u in "$@"; do for t in 1 2 3; do
+              if curl -fsSL --connect-timeout 20 --retry 2 -o "$saida" "$u"; then echo "OK: $u"; return 0; fi
+              echo "falhou ($t): $u"; sleep 20; done; done; return 1; }
+          GF=https://download.geofabrik.de/south-america/brazil
+          FR=https://download.openstreetmap.fr/extracts/south-america/brazil
+          if ! baixar sudeste.osm.pbf "$GF/sudeste-latest.osm.pbf" "$FR/sudeste-latest.osm.pbf"; then
+            echo "Recorte do Sudeste indisponível; tentando os quatro estados"
+            for e in sao_paulo minas_gerais rio_de_janeiro espirito_santo; do
+              baixar "$e.osm.pbf" "$FR/sudeste/$e-latest.osm.pbf" "$FR/$e-latest.osm.pbf" || exit 1
+            done
+            osmium merge sao_paulo.osm.pbf minas_gerais.osm.pbf rio_de_janeiro.osm.pbf espirito_santo.osm.pbf -o sudeste.osm.pbf --overwrite
+          fi
+          baixar sudeste.poly "$GF/sudeste.poly" "https://download.openstreetmap.fr/polygons/south-america/brazil/sudeste.poly" || echo "sem .poly: o extrator usa o contorno embutido"
+          ls -lh sudeste.*
 
       - name: Extrair semáforos e radares
         if: steps.geofabrik.outcome == 'success'
