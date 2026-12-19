@@ -136,6 +136,11 @@ body.nav #nbar{display:block}body.rec #rbar{display:block}
   <h3>TomTom (rotas e trânsito)</h3>
   <p>Crie a chave em <a href="https://developer.tomtom.com/" target="_blank" rel="noopener">developer.tomtom.com</a> → MyTomTom → API &amp; SDK Keys. Precisa dos produtos Routing, Search e Traffic.</p>
   <input type="password" id="keyIn" placeholder="API key da TomTom" autocomplete="off">
+  <h3>Mapa de fundo (CARTO)</h3>
+  <p>Opcional. Peça uma chave grátis em <a href="https://carto.com/basemaps/apikey" target="_blank" rel="noopener">carto.com/basemaps/apikey</a> (chega por e-mail). Sem ela, o app usa o mapa noturno da TomTom.</p>
+  <input type="password" id="cartoIn" placeholder="Chave da CARTO" autocomplete="off">
+  <label class="f" for="mapStyle">Estilo do mapa CARTO</label>
+  <select id="mapStyle"><option value="dark_all">Escuro (Dark Matter)</option><option value="voyager">Colorido (Voyager)</option><option value="light_all">Claro (Positron)</option></select>
   <h3>Narrador</h3>
   <label class="f" for="engine">Motor de voz</label>
   <select id="engine"><option value="system">Voz do sistema (grátis, offline)</option><option value="google">Voz de IA – Google Cloud</option></select>
@@ -187,7 +192,7 @@ body.nav #nbar{display:block}body.rec #rbar{display:block}
 {
 const $=id=>document.getElementById(id);
 const LS={get(k,d){try{const v=localStorage.getItem('rv_'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem('rv_'+k,JSON.stringify(v));return true}catch(e){return false}}};
-const S=Object.assign({key:LS.get('key',''),pen:25,tolls:false,traf:true,voice:true,engine:'system',sysVoice:'',gkey:'',gvoice:'pt-BR-Chirp3-HD-Charon',rate:1.05,style:'normal'},LS.get('cfg',{}));
+const S=Object.assign({key:LS.get('key',''),pen:25,tolls:false,traf:true,voice:true,engine:'system',sysVoice:'',gkey:'',gvoice:'pt-BR-Chirp3-HD-Charon',rate:1.05,style:'normal',cartoKey:'',mapStyle:'dark_all'},LS.get('cfg',{}));
 const saveS=()=>LS.set('cfg',S);
 let DB=LS.get('db',null);if(!DB||!DB.trips)DB={v:1,trips:[],sig:{}};
 const saveDB=()=>{if(!LS.set('db',DB))toast('Armazenamento cheio: exporte o histórico e apague os dados antigos.',5000)};
@@ -212,8 +217,13 @@ const hDiff=(a,b)=>{const d=Math.abs(a-b);return Math.min(d,24-d)};
 
 /* ================= mapa ================= */
 const map=L.map('map',{zoomControl:false}).setView([-23.55,-46.63],13);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{maxZoom:20,subdomains:'abcd',attribution:'© OpenStreetMap © CARTO · Trânsito © TomTom'}).addTo(map);
-let trafLayer=null;
+let baseLayer=null,trafLayer=null;
+function setBase(){
+  if(baseLayer){map.removeLayer(baseLayer);baseLayer=null}
+  if(S.cartoKey)baseLayer=L.tileLayer(`https://basemaps.cartocdn.com/rastertiles/${S.mapStyle}/{z}/{x}/{y}{r}.png?key=${enc(S.cartoKey)}`,{maxZoom:20,attribution:'© OpenStreetMap © CARTO · Trânsito © TomTom'});
+  else if(S.key)baseLayer=L.tileLayer(`https://api.tomtom.com/map/1/tile/basic/night/{z}/{x}/{y}.png?view=Unified&key=${enc(S.key)}`,{maxZoom:20,attribution:'© TomTom © OpenStreetMap'});
+  if(baseLayer)baseLayer.addTo(map);
+}
 function setTraffic(){if(trafLayer){map.removeLayer(trafLayer);trafLayer=null}
   if(S.traf&&S.key)trafLayer=L.tileLayer('https://api.tomtom.com/traffic/map/4/tile/flow/relative0-dark/{z}/{x}/{y}.png?key='+enc(S.key),{maxZoom:20,opacity:.75,zIndex:5}).addTo(map)}
 const routeGroup=L.layerGroup().addTo(map),sigGroup=L.layerGroup().addTo(map);
@@ -754,12 +764,12 @@ function learnInfo(){const all=Object.values(DB.sig).flat(),m=all.filter(e=>e.n>
   const trips=DB.trips.reduce((a,t)=>a+t.log.length,0);
   $('learnInfo').textContent=`${m.length} semáforo(s) com tempo medido (${slow} demorado${slow===1?'':'s'}), ${DB.trips.length} rota(s) salva(s), ${trips} viagem(ns) no histórico. Os dados ficam só neste navegador: exporte de vez em quando para não perder.`}
 function openCfg(){
-  $('keyIn').value=S.key;$('gkeyIn').value=S.gkey;$('engine').value=S.engine;$('style').value=S.style;
+  $('keyIn').value=S.key;$('gkeyIn').value=S.gkey;$('cartoIn').value=S.cartoKey;$('mapStyle').value=S.mapStyle;$('engine').value=S.engine;$('style').value=S.style;
   const known=[...$('gvoice').options].some(o=>o.value===S.gvoice);$('gvoice').value=known?S.gvoice:'custom';$('gvoiceCustom').hidden=known;$('gvoiceCustom').value=known?'':S.gvoice;
   $('rate').value=S.rate;$('rateV').textContent=(+S.rate).toFixed(2)+'×';
   fillVoices();engineUI();learnInfo();$('cfg').style.display='flex';
 }
-function readCfg(){S.key=$('keyIn').value.trim();S.gkey=$('gkeyIn').value.trim();S.engine=$('engine').value;S.style=$('style').value;S.sysVoice=$('sysVoice').value;
+function readCfg(){S.key=$('keyIn').value.trim();S.cartoKey=$('cartoIn').value.trim();S.mapStyle=$('mapStyle').value;S.gkey=$('gkeyIn').value.trim();S.engine=$('engine').value;S.style=$('style').value;S.sysVoice=$('sysVoice').value;
   S.gvoice=$('gvoice').value==='custom'?($('gvoiceCustom').value.trim()||'pt-BR-Chirp3-HD-Charon'):$('gvoice').value;S.rate=+$('rate').value}
 $('engine').onchange=engineUI;
 $('gvoice').onchange=()=>{$('gvoiceCustom').hidden=$('gvoice').value!=='custom'};
@@ -769,7 +779,7 @@ $('testVoice').onclick=()=>{const keep={...S};readCfg();S.voice=true;unlockAudio
   say(pick(['Oi, Igor! Em 300 metros, vire à direita. Semáforo demorado à frente, costuma segurar uns 50 segundos.','Bora! 23 minutos até o destino, com 8 semáforos no caminho. O trânsito está fluindo bem.']),2);
   Object.assign(S,keep)};
 $('cfgClose').onclick=()=>closeM('cfg');
-$('cfgSave').onclick=()=>{readCfg();saveS();closeM('cfg');setTraffic();updateHere();toast('Configurações salvas.')};
+$('cfgSave').onclick=()=>{readCfg();saveS();closeM('cfg');setBase();setTraffic();updateHere();toast('Configurações salvas.')};
 $('cfgBtn').onclick=openCfg;
 $('exportBtn').onclick=()=>{const b=new Blob([JSON.stringify(DB)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(b);
   a.download='rota-verde-historico-'+new Date().toLocaleDateString('pt-BR').replace(/\//g,'-')+'.json';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)};
@@ -797,7 +807,7 @@ $('sim').onclick=()=>startNav(true);
 $('stop').onclick=async()=>{const n=nav;stopNav('Navegação encerrada.');if(n&&!n.sim&&rec){await recFinish({log:false})}};
 $('rerouteBtn').onclick=()=>{const p=navPos();if(p)reroute(p,true)};
 
-setTraffic();renderTrips();startWatch();
+setBase();setTraffic();renderTrips();startWatch();
 if(!S.key)openCfg();
 }
 </script>
