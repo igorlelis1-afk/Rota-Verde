@@ -215,7 +215,7 @@ body.walk .carOnly{display:none}
 <div id="hud"><div class="top"><div class="g" id="hG">↑</div><div><div class="d" id="hD">—</div><div class="s" id="hS">Siga em frente</div></div></div><div id="lanes"></div></div>
 <div class="bar" id="nbar">
   <div class="st">
-    <div><b id="nEta">--:--</b><small>chegada</small></div>
+    <div><b id="nEta">--:--</b><small id="nEtaL">chegada</small></div>
     <div><b id="nRem">—</b><small>restante</small></div>
     <div class="carOnly"><b id="nSig" class="sig">—</b><small>semáforos</small></div>
     <div class="carOnly"><b id="nTraf">—</b><small>trânsito à frente</small></div>
@@ -261,7 +261,9 @@ body.walk .carOnly{display:none}
   <p>Seg 1-2 · Ter 3-4 · Qua 5-6 · Qui 7-8 · Sex 9-0, das 7h às 10h e das 17h às 20h, no centro expandido. O contorno usado é aproximado e as vias do minianel ficam de fora. Feriados e suspensões não são detectados: desligue a opção nesses dias.</p>
   <h3>Narrador</h3>
   <label class="f" for="engine">Motor de voz</label>
-  <select id="engine"><option value="system">Voz do sistema (grátis, offline)</option><option value="google">Voz de IA – Google Cloud</option></select>
+  <select id="engine"><option value="system">Voz do sistema (grátis, offline)</option><option value="android" id="engAndroid">Voz do Android (app Rota Verde)</option><option value="google">Voz de IA – Google Cloud</option></select>
+  <div id="aBox"><label class="f" for="aVoice">Voz do Android</label><select id="aVoice"></select>
+    <p>Vozes "rede"/"network" do Google costumam soar mais naturais. Baixe mais vozes em Configurações do Android → Saída de conversão de texto em voz.</p></div>
   <div id="sysBox"><label class="f" for="sysVoice">Voz do sistema</label><select id="sysVoice"></select>
     <p>Dica: no Edge, as vozes "Online (Natural)" são neurais e soam bem melhores.</p></div>
   <div id="gBox">
@@ -283,6 +285,7 @@ body.walk .carOnly{display:none}
   <select id="style"><option value="normal">Normal – instruções, trânsito e avisos</option><option value="chatty">Falante – comenta o trajeto</option><option value="min">Só instruções de manobra</option></select>
   <div class="opt"><span>Velocidade</span><input type="range" id="rate" min="0.8" max="1.4" step="0.05"><b id="rateV"></b></div>
   <button id="testVoice">Testar voz</button>
+  <button id="appCfg" style="width:100%;margin-top:8px" hidden>Configurações do app Android (endereço, tela ligada)</button>
   <h3>Histórico e aprendizado</h3>
   <p id="learnInfo"></p>
   <div class="actions"><button id="ovTest">Testar servidores de semáforos</button><button id="ovClear">Baixar semáforos de novo</button></div>
@@ -586,8 +589,11 @@ function parseRoute(r){
   const jams=sec.filter(s=>s.sectionType==='TRAFFIC').map(s=>({s:s.startPointIndex,e:s.endPointIndex,o0:O(s.startPointIndex),o1:O(s.endPointIndex),cat:s.simpleCategory||'JAM',delay:s.delayInSeconds||0}));
   const limits=sec.filter(s=>s.sectionType==='SPEED_LIMIT'&&s.maxSpeedLimitInKmh).map(s=>({o0:O(s.startPointIndex),o1:O(s.endPointIndex),v:Math.round(s.maxSpeedLimitInKmh)}));
   const lanes=sec.filter(s=>s.sectionType==='LANES'&&Array.isArray(s.lanes)).map(s=>({o0:O(s.startPointIndex),o1:O(s.endPointIndex),lanes:s.lanes.map(l=>({d:l.directions||[],f:l.follow||null}))}));
-  const instr=(r.guidance?.instructions||[]).map(x=>({off:x.routeOffsetInMeters||0,msg:x.message||'',man:x.maneuver||''}));
-  return{pts,cum,len,time:r.summary.travelTimeInSeconds,delay:r.summary.trafficDelayInSeconds||0,instr,jams,limits,lanes,legEnds:legEnds.map(i=>cum[i]),
+  const instr=(r.guidance?.instructions||[]).map(x=>({off:x.routeOffsetInMeters||0,msg:x.message||'',man:x.maneuver||'',t:x.travelTimeInSeconds}));
+  /* perfil distância→tempo da TomTom: trechos lentos pesam mais que trechos rápidos */
+  const prof=[[0,0]];for(const x of instr)if(x.t!=null&&x.off>prof[prof.length-1][0]&&x.t>=prof[prof.length-1][1]&&x.off<len)prof.push([x.off,x.t]);
+  prof.push([len,Math.max(r.summary.travelTimeInSeconds,prof[prof.length-1][1])]);
+  return{pts,cum,len,prof,time:r.summary.travelTimeInSeconds,delay:r.summary.trafficDelayInSeconds||0,instr,jams,limits,lanes,legEnds:legEnds.map(i=>cum[i]),
     sig:null,nSig:null,cams:[],alerts:[],factor:1,hist:null,variant:null,rod:null};
 }
 async function calcRoutes(from,to,opt={}){
@@ -827,11 +833,16 @@ function say(text,prio=1){
   N.q.push(text);if(nav)nav.lastSpeak=Date.now();
   if(!N.busy)next();
 }
-function stopAudio(){try{N.cur&&N.cur.pause()}catch(e){}try{speechSynthesis.cancel()}catch(e){}N.busy=false}
+function stopAudio(){try{N.cur&&N.cur.pause()}catch(e){}try{speechSynthesis.cancel()}catch(e){}try{APP&&window.Android.stop()}catch(e){}N.busy=false}
+const APP=!!(window.Android&&window.Android.speak);
+const localEngine=()=>APP&&(S.engine==='android'||!('speechSynthesis'in window))?playAndroid:playSys;
+const AND={n:0,cb:{}};window.__ttsDone=id=>{const f=AND.cb[id];if(f){delete AND.cb[id];f()}};
+function playAndroid(t){return new Promise(res=>{const id='u'+(++AND.n);let ok=false;const f=()=>{if(!ok){ok=true;delete AND.cb[id];res()}};AND.cb[id]=f;
+  try{window.Android.speak(t,id,S.rate)}catch(e){f()}setTimeout(f,8000+t.length*110)})}
 async function next(){
   const g=N.gen,t=N.q.shift();if(!t){N.busy=false;return}N.busy=true;
-  try{if(S.engine==='google'&&S.gkey)await playGoogle(t);else await playSys(t)}
-  catch(e){if(S.engine==='google'){toast('Voz de IA falhou ('+e.message+'). Usando a voz do sistema.',4500);try{await playSys(t)}catch(e2){}}}
+  try{if(S.engine==='google'&&S.gkey)await playGoogle(t);else await localEngine()(t)}
+  catch(e){if(S.engine==='google'){toast('Voz de IA falhou ('+e.message+'). Usando a voz do aparelho.',4500);try{await localEngine()(t)}catch(e2){}}}
   if(g!==N.gen)return;N.busy=false;next();
 }
 async function gSynth(t){
@@ -1185,10 +1196,33 @@ const LG={STRAIGHT:'↑',SLIGHT_RIGHT:'↗',RIGHT:'→',SHARP_RIGHT:'↘',LEFT:'
 async function lockScreen(){try{wl=await navigator.wakeLock?.request('screen')}catch(e){}}
 function releaseLock(){try{wl?.release()}catch(e){}wl=null}
 document.addEventListener('visibilitychange',()=>{if((nav||rec)&&document.visibilityState==='visible')lockScreen()});
+/* ---- previsão de chegada: perfil da TomTom × correção do trânsito ao vivo × seu ritmo recente ---- */
+function timeAt(r,off){const p=r.prof;if(!p||p.length<2)return r.time*off/(r.len||1);off=clamp(off,0,r.len);
+  let i=1;while(i<p.length-1&&p[i][0]<off)i++;const a=p[i-1],b=p[i];return a[1]+(b[1]-a[1])*((off-a[0])/((b[0]-a[0])||1))}
+function planRem(r,off){return Math.max(0,r.time-timeAt(r,off))*r.factor*((nav&&nav.r===r&&nav.k)||1)}
+function etaRem(){if(!nav)return 0;const pr=planRem(nav.r,nav.off),near=Math.min(pr,600);return near*(nav.pace||1)+(pr-near)}
+function updPace(){
+  const now=Date.now(),h=nav.hist;h.push([now,nav.off]);while(h.length>2&&now-h[0][0]>300000)h.shift();
+  const e=h[0],dt=(now-e[0])/1000;if(dt<180)return;
+  const exp=(timeAt(nav.r,nav.off)-timeAt(nav.r,e[1]))*nav.r.factor*(nav.k||1),p=clamp(dt/Math.max(exp,20),.6,2);
+  nav.pace=nav.pace?nav.pace*.7+p*.3:p;
+}
+function checkEtaChange(remT){
+  const now=Date.now(),eta=now+remT*1000;if(!nav.etaRef){nav.etaRef=eta;return}
+  if(now-nav.t0<60000||now-(nav.etaChk||0)<30000)return;nav.etaChk=now;
+  const diff=(eta-nav.etaRef)/1000;
+  if(Math.abs(diff)<180){nav.etaPend=0;return}
+  if(nav.etaPend!==Math.sign(diff)){nav.etaPend=Math.sign(diff);return}   /* precisa se confirmar em duas checagens seguidas */
+  nav.etaPend=0;nav.etaRef=eta;const h=hhmm(new Date(eta));
+  say(diff>0?pick([`O trânsito piorou. Chegada prevista agora às ${h}.`,`Vamos atrasar um pouco: nova previsão de chegada, ${h}.`])
+           :pick([`Boa notícia: a chegada adiantou para ${h}.`,`Estamos ganhando tempo. Chegada prevista às ${h}.`]),1);
+  toast((diff>0?'Chegada atrasou para ':'Chegada adiantou para ')+h);
+}
 function startNav(sim){
   const r=routes[sel];if(!r)return;
   unlockAudio();const walk=!!r.walk;
-  nav={r,idx:0,off:0,spoken:{},ann:{},offCnt:0,lastRe:Date.now(),lastChk:Date.now(),sim,walk,simOff:0,simPos:null,busy:false,half:false,flowCat:null,lastSpeak:Date.now(),lastSpeedWarn:0};
+  nav={r,idx:0,off:0,spoken:{},ann:{},offCnt:0,lastRe:Date.now(),lastChk:Date.now(),sim,walk,simOff:0,simPos:null,busy:false,half:false,flowCat:null,lastSpeak:Date.now(),lastSpeedWarn:0,
+    t0:Date.now(),hist:[],pace:null,k:1,liveTs:0,etaRef:null};
   matchAlerts(r);
   follow=true;hideCenter();document.body.classList.add('nav');document.body.classList.toggle('walk',walk);lockScreen();
   $('nTraf').textContent='—';$('lanes').style.display='none';
@@ -1251,7 +1285,7 @@ function navUpdate(pos){
   const far=walk?120:450,farMin=walk?40:160,near=walk?20:90;
   if(dist<far&&dist>farMin&&!sp[k+'a']){sp[k+'a']=1;say(fill(pick(P.far),{d:spD(dist),m:lc(ins.msg)}),2)}
   if(dist<=near&&!sp[k+'b']){sp[k+'b']=1;say(fill(pick(P.near),{m:lc(ins.msg)}).replace(/^./,c=>c.toUpperCase()),2)}
-  const remT=r.time*r.factor*(rem/r.len);
+  updPace();const remT=etaRem();checkEtaChange(remT);
   if(!walk){
     for(const j of r.jams){const d=j.o0-nav.off,id='j'+j.s;if(d>0&&d<700&&!an[id]){an[id]=1;say(jamPhrase(j,d),1)}}
     for(const c of r.cams||[]){const d=c.off-nav.off,id='c'+Math.round(c.off);if(d>0&&d<550&&!an[id]){an[id]=1;const lim=c.max||limitAt(r,c.off);say(`Radar em ${spD(d)}${lim?', limite de '+lim:''}.`,1)}}
@@ -1267,6 +1301,7 @@ function navUpdate(pos){
     if(r.sig&&r.sig.some(s=>s.off<=nav.off&&!s.gone)||r.cams.some(c=>c.off<=nav.off&&!c.gone)){r.sig&&r.sig.forEach(s=>{if(s.off<=nav.off)s.gone=1});r.cams.forEach(c=>{if(c.off<=nav.off)c.gone=1});drawRoutes()}
   }
   $('nEta').textContent=clock(remT);$('nRem').textContent=fmtT(remT)+' · '+fmtD(rem);
+  $('nEtaL').textContent=nav.liveTs&&Date.now()-nav.liveTs<420000?'chegada · ao vivo':'chegada';
   if(follow)camTo(vp,hd);else checkOut(vp);
 }
 async function arrive(){
@@ -1288,16 +1323,21 @@ async function reroute(pos,manual){
   toast('Recalculando…');if(!manual)say(pick(['Recalculando a rota.','Saímos da rota, recalculando.']),2);
   try{
     let r;if(nav.walk)r=await walkRoute(pos,dest);else{const rs=await buildRoutes(pos,dest,true);routes=rs;sel=0;r=rs[0]}
-    if(nav){if(nav.walk){routes=[r];sel=0}matchAlerts(r);Object.assign(nav,{r,idx:0,off:0,spoken:{},ann:{},offCnt:0,simOff:0,half:false});drawRoutes()}
+    if(nav){if(nav.walk){routes=[r];sel=0}matchAlerts(r);Object.assign(nav,{r,idx:0,off:0,spoken:{},ann:{},offCnt:0,simOff:0,half:false,hist:[],k:1,etaRef:null});drawRoutes()}
   }catch(e){toast('Falha ao recalcular: '+e.message)}
   if(nav)nav.busy=false;
 }
 async function checkBetter(){
-  if(!nav||nav.sim||nav.walk||nav.busy||!lastPos||Date.now()-nav.lastChk<240000)return;
+  if(!nav||nav.sim||nav.walk||nav.busy||!lastPos||Date.now()-nav.lastChk<180000)return;
   nav.lastChk=Date.now();
   try{const rs=await buildRoutes(lastPos,dest,true,true);if(!nav)return;
-    const r=nav.r,rem=r.len-nav.off,cur=r.time*r.factor*(rem/r.len)+sigSum(r,nav.off)+(r.rod&&r.rod.off>nav.off?3600:0),best=score(rs[0]);
-    if(best<cur-120){routes=rs;sel=0;Object.assign(nav,{r:rs[0],idx:0,off:0,spoken:{},ann:{},offCnt:0,half:false});drawRoutes();
+    const r=nav.r;
+    /* acha a rota nova que segue o mesmo caminho que falta e usa o tempo dela como correção ao vivo */
+    const remR=mkRoute(r.pts.slice(Math.max(0,nav.idx)));
+    const same=remR.len>200&&rs.find(x=>overlap(x,remR)>.85&&overlap(remR,x)>.6);
+    if(same){const base=Math.max(30,(r.time-timeAt(r,nav.off))*r.factor);nav.k=clamp(same.time*same.factor/base,.5,3);nav.liveTs=Date.now();nav.hist=[];nav.pace=null}
+    const cur=planRem(r,nav.off)+sigSum(r,nav.off)+(r.rod&&r.rod.off>nav.off?3600:0),best=score(rs[0]);
+    if(best<cur-120){routes=rs;sel=0;Object.assign(nav,{r:rs[0],idx:0,off:0,spoken:{},ann:{},offCnt:0,half:false,hist:[],k:1,liveTs:Date.now(),etaRef:null});drawRoutes();
       const gain=cur-best;say(fill(pick(P.better),{t:spT(gain)}),2);toast('Rota trocada: ~'+fmtT(gain)+' a menos')}
   }catch(e){}
 }
@@ -1315,8 +1355,9 @@ async function flowAhead(){
   else if(f.cat==='livre'&&(prev==='congestionado'||prev==='moderado'))say(pick(['O trânsito liberou à frente.','Caminho livre de novo.']),S.style==='chatty'?0:1);
 }
 function shareEta(){
-  if(!nav||!dest)return;const r=nav.r,rem=r.len-nav.off,remT=r.time*r.factor*(rem/r.len);
+  if(!nav||!dest)return;const remT=etaRem();
   const text=`Estou a caminho${nav.walk?' do carro':dest.label?' de '+short(dest.label):''}. Chego por volta das ${clock(remT)} (faltam ${fmtT(remT)}). https://www.google.com/maps/search/?api=1&query=${dest.lat},${dest.lon}`;
+  if(APP&&window.Android.share){window.Android.share(text);return}
   if(navigator.share){navigator.share({text}).catch(()=>{})}
   else{const a=document.createElement('a');a.href='https://wa.me/?text='+enc(text);a.target='_blank';a.rel='noopener';document.body.appendChild(a);a.click();a.remove()}
 }
@@ -1421,7 +1462,7 @@ $('askIn').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('askOk').click
 /* ================= configurações ================= */
 function fillVoices(){const vs=sysVoices();$('sysVoice').innerHTML='<option value="">Automática (melhor pt-BR)</option>'+vs.map(v=>`<option value="${esc(v.name)}"${v.name===S.sysVoice?' selected':''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')}
 try{speechSynthesis.onvoiceschanged=fillVoices}catch(e){}
-function cfgUI(){const g=$('engine').value==='google';$('gBox').hidden=!g;$('sysBox').hidden=g;$('cartoBox').hidden=$('mapStyle').value!=='carto'}
+function cfgUI(){const g=$('engine').value==='google',a=$('engine').value==='android';$('gBox').hidden=!g;$('sysBox').hidden=g||a||APP;$('aBox').hidden=!(APP&&(a||(!g&&!('speechSynthesis'in window))));$('cartoBox').hidden=$('mapStyle').value!=='carto'}
 function learnInfo(){const all=Object.values(DB.sig).flat(),m=all.filter(e=>e.n>=2),slow=m.filter(e=>e.w/e.n>=40).length;
   const trips=DB.trips.reduce((a,t)=>a+t.log.length,0);
   $('learnInfo').textContent=`${m.length} semáforo(s) com tempo medido (${slow} demorado${slow===1?'':'s'}), ${DB.trips.length} rota(s) salva(s), ${trips} viagem(ns) no histórico, ${DB.alerts.length} alerta(s) seu(s), ${DB.mySig.length} semáforo(s) adicionado(s) por você. Os dados ficam só neste navegador: exporte de vez em quando para não perder.`}
@@ -1430,11 +1471,14 @@ function openCfg(){
   $('rodOn').checked=S.rod;$('plate').value=S.plate;
   const known=[...$('gvoice').options].some(o=>o.value===S.gvoice);$('gvoice').value=known?S.gvoice:'custom';$('gvoiceCustom').hidden=known;$('gvoiceCustom').value=known?'':S.gvoice;
   $('rate').value=S.rate;$('rateV').textContent=(+S.rate).toFixed(2)+'×';
+  $('engAndroid').hidden=!APP;$('appCfg').hidden=!APP;
+  if(APP){let vs=[];try{vs=JSON.parse(window.Android.voices()||'[]')}catch(e){}
+    $('aVoice').innerHTML='<option value="">Padrão do Android (pt-BR)</option>'+vs.map(v=>`<option value="${esc(v.name)}"${v.name===S.aVoice?' selected':''}>${esc(v.name)}${v.net?' (rede)':''}</option>`).join('')}
   fillVoices();cfgUI();learnInfo();$('cfg').style.display='flex';
 }
 function readCfg(){S.key=$('keyIn').value.trim();S.cartoKey=$('cartoIn').value.trim();S.mapStyle=$('mapStyle').value;S.cartoStyle=$('cartoStyle').value;
   S.rod=$('rodOn').checked;S.plate=$('plate').value;
-  S.gkey=$('gkeyIn').value.trim();S.engine=$('engine').value;S.style=$('style').value;S.sysVoice=$('sysVoice').value;
+  S.gkey=$('gkeyIn').value.trim();S.engine=$('engine').value;if(APP){S.aVoice=$('aVoice').value;try{window.Android.setVoice(S.aVoice)}catch(e){}}S.style=$('style').value;S.sysVoice=$('sysVoice').value;
   S.gvoice=$('gvoice').value==='custom'?($('gvoiceCustom').value.trim()||'pt-BR-Chirp3-HD-Charon'):$('gvoice').value;S.rate=+$('rate').value}
 $('engine').onchange=cfgUI;$('mapStyle').onchange=cfgUI;
 $('gvoice').onchange=()=>{$('gvoiceCustom').hidden=$('gvoice').value!=='custom'};
@@ -1451,6 +1495,7 @@ $('cfgSave').onclick=()=>{const old={key:S.key,map:S.mapStyle,ck:S.cartoKey,cs:S
   drawZone();updateHere();if(routes.length&&!nav){routes.forEach(r=>rodCheck(r));routes.sort((a,b)=>score(a)-score(b));sel=0;drawRoutes();renderList()}
   toast('Configurações salvas.')};
 $('cfgBtn').onclick=openCfg;
+$('appCfg').onclick=()=>{try{window.Android.openSettings()}catch(e){}};
 $('ovClear').onclick=()=>{SC={};LS.set('sigcache',SC);$('ovOut').textContent='Semáforos guardados apagados. Eles serão baixados de novo na próxima rota.';if(lastPos)prefetchAround(lastPos)};
 $('ovTest').onclick=async()=>{
   const out=$('ovOut');out.textContent='Testando…';
@@ -1461,7 +1506,9 @@ $('ovTest').onclick=async()=>{
   const n=Object.keys(SC).length;
   out.innerHTML=rows.map(esc).join('<br>')+`<br>${n} região(ões) de ~2 km guardada(s) no celular · ${DB.mySig.length} semáforo(s) adicionado(s) por você.`;
 };
-$('exportBtn').onclick=()=>{const b=new Blob([JSON.stringify(DB)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(b);
+$('exportBtn').onclick=()=>{const fname='rota-verde-historico-'+new Date().toLocaleDateString('pt-BR').replace(/\//g,'-')+'.json';
+  if(APP&&window.Android.saveFile){const r=window.Android.saveFile(fname,JSON.stringify(DB));toast(/^ERRO/.test(r)?r:'Histórico salvo em '+r,5000);return}
+  const b=new Blob([JSON.stringify(DB)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(b);
   a.download='rota-verde-historico-'+new Date().toLocaleDateString('pt-BR').replace(/\//g,'-')+'.json';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)};
 $('importBtn').onclick=()=>$('importIn').click();
 $('importIn').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
