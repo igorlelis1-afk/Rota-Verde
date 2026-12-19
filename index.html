@@ -195,6 +195,8 @@ body.walk .carOnly{display:none}
     <summary>Preferências</summary>
     <div class="opt"><span>Semáforo sem histórico</span><input type="range" id="pen" min="0" max="90" step="5"><b id="penV"></b></div>
     <div class="hint">Custo usado para semáforos que o app ainda não mediu. Os que você já cruzou usam o tempo de espera real aprendido.</div>
+    <label class="opt"><input type="checkbox" id="sigAlt"> Procurar desvios de semáforos</label>
+    <div class="hint">Pede à TomTom caminhos que contornam os trechos com mais semáforos. Usa algumas chamadas a mais por busca.</div>
     <label class="opt"><input type="checkbox" id="avTolls"> Evitar pedágios</label>
     <label class="opt"><input type="checkbox" id="avMotor"> Evitar rodovias</label>
     <label class="opt"><input type="checkbox" id="avFerry"> Evitar balsas</label>
@@ -281,6 +283,8 @@ body.walk .carOnly{display:none}
   <button id="testVoice">Testar voz</button>
   <h3>Histórico e aprendizado</h3>
   <p id="learnInfo"></p>
+  <button id="ovTest" style="width:100%">Testar servidores de semáforos</button>
+  <div id="ovOut" class="hint" style="margin-top:6px"></div>
   <div class="actions"><button id="exportBtn">Exportar</button><button id="importBtn">Importar</button><button id="clearLearn" class="danger">Apagar</button></div>
   <input type="file" id="importIn" accept="application/json,.json" hidden>
   <div class="actions" style="margin-top:16px"><button id="cfgClose">Fechar</button><button id="cfgSave" class="pri">Salvar</button></div>
@@ -333,6 +337,7 @@ body.walk .carOnly{display:none}
   </svg>
   <b id="lTitle">Calculando rotas</b>
   <ul id="lSteps"></ul>
+  <button id="lRetry" hidden style="width:100%;margin-bottom:8px">Tentar contar de novo</button>
   <button id="lSkip" hidden>Ver rotas agora</button>
 </div></div>
 
@@ -347,7 +352,7 @@ window.addEventListener('error',e=>{if(e.message==='Script error.'||/maplibre/i.
 const $=id=>document.getElementById(id);
 const LS={get(k,d){try{const v=localStorage.getItem('rv_'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem('rv_'+k,JSON.stringify(v));return true}catch(e){return false}}};
 const S=Object.assign({key:LS.get('key',''),pen:25,avoid:[],traf:true,voice:true,engine:'system',sysVoice:'',gkey:'',gvoice:'pt-BR-Chirp3-HD-Charon',rate:1.05,style:'normal',
-  cartoKey:'',mapStyle:'dark',cartoStyle:'dark_all',pitch:true,headUp:true,rod:false,plate:''},LS.get('cfg',{}));
+  cartoKey:'',mapStyle:'dark',cartoStyle:'dark_all',pitch:true,headUp:true,rod:false,plate:'',sigAlt:true},LS.get('cfg',{}));
 /* migração das versões anteriores */
 if(S.tolls&&!S.avoid.includes('tollRoads'))S.avoid.push('tollRoads');delete S.tolls;
 if(['dark_all','voyager','light_all'].includes(S.mapStyle)){S.cartoStyle=S.mapStyle;S.mapStyle=S.cartoKey?'carto':'dark'}
@@ -590,7 +595,37 @@ async function flowAt(lat,lon){
 }
 
 /* Semáforos e radares (OpenStreetMap): quadrantes de ~2 km guardados por 30 dias */
-const OVP=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://overpass.private.coffee/api/interpreter'];
+const OVP=['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+const host=u=>new URL(u).hostname;
+let OVS=LS.get('ovstat',{});
+/* servidores que responderam bem recentemente vêm primeiro */
+function ovOrder(){const sc=x=>!x?1:x.ok?(x.ms||0)/1e5:2+(Date.now()-x.t<6e5?1:0);return[...OVP].sort((a,b)=>sc(OVS[a])-sc(OVS[b]))}
+async function ovOne(u,q,signal,ctx){
+  const t0=performance.now();
+  try{
+    const r=await fetch(u,{method:'POST',body:'data='+enc(q),headers:{'Content-Type':'application/x-www-form-urlencoded'},signal});
+    if(!r.ok)throw new Error(r.status===429?'ocupado (429)':r.status===504?'sobrecarregado (504)':'HTTP '+r.status);
+    const j=await r.json();if(j.remark&&/error|timed out|runtime|memory/i.test(j.remark))throw new Error('consulta recusada');
+    OVS[u]={ok:true,ms:Math.round(performance.now()-t0),t:Date.now()};LS.set('ovstat',OVS);
+    return j.elements.filter(e=>e.type==='node');
+  }catch(e){
+    const m=e.name==='AbortError'?'tempo esgotado':/fetch|network|load/i.test(e.message)?'sem conexão ou bloqueado':e.message;
+    if(!(e.name==='AbortError'&&ctx&&ctx.won)){OVS[u]={ok:false,err:m,t:Date.now()};LS.set('ovstat',OVS)}
+    throw new Error(host(u)+': '+m);
+  }
+}
+/* começa por 2 servidores; se demorarem 4 s, aciona os outros; usa a primeira resposta */
+function raceOverpass(q,ms=25000){
+  return new Promise((res,rej)=>{
+    const order=ovOrder(),ctx={won:false},ctls=[],errs=[];let started=0,pending=0,done=false,stagger=null;
+    const finish=(v,why)=>{if(done)return;done=true;ctx.won=true;clearTimeout(timer);clearTimeout(stagger);ctls.forEach(c=>c.abort());
+      v?res(v):rej(new Error((why?why+' · ':'')+[...new Set(errs)].join(' · ')))};
+    const timer=setTimeout(()=>finish(null,'tempo esgotado'),ms);
+    const start=()=>{if(done||started>=order.length)return;const u=order[started++],c=new AbortController();ctls.push(c);pending++;
+      ovOne(u,q,c.signal,ctx).then(v=>finish(v)).catch(e=>{errs.push(e.message);pending--;if(started<order.length)start();else if(!pending)finish(null)})};
+    start();start();stagger=setTimeout(()=>{start();start()},4000);
+  });
+}
 const TS=.02,SIGTTL=30*864e5;
 let SC=LS.get('sigcache',{});
 const tkey=(lat,lon)=>Math.floor(lat/TS)+':'+Math.floor(lon/TS);
@@ -598,29 +633,41 @@ function tilesFor(rs){const set=new Set();
   for(const r of rs)for(let o=0;o<=r.len;o+=150){const p=pointAt(r,o);for(const a of[-.0003,.0003])for(const b of[-.0003,.0003])set.add(tkey(p[0]+a,p[1]+b))}
   return[...set]}
 function tileBox(k){const[i,j]=k.split(':').map(Number);return[i*TS,j*TS,(i+1)*TS,(j+1)*TS].map(x=>x.toFixed(4)).join(',')}
-async function raceOverpass(q){
-  const ctl=OVP.map(()=>new AbortController()),timer=setTimeout(()=>ctl.forEach(c=>c.abort()),15000);
-  try{
-    return await Promise.any(OVP.map((u,i)=>fetch(u,{method:'POST',body:'data='+enc(q),headers:{'Content-Type':'application/x-www-form-urlencoded'},signal:ctl[i].signal})
-      .then(async r=>{if(!r.ok)throw new Error(r.status===429?'servidor ocupado':'HTTP '+r.status);const j=await r.json();
-        if(j.remark&&/error|timed out|runtime/i.test(j.remark))throw new Error('consulta recusada');
-        ctl.forEach((c,k)=>{if(k!==i)c.abort()});return j.elements.filter(e=>e.type==='node')})));
-  }catch(e){const errs=(e.errors||[e]).map(x=>x.name==='AbortError'?'tempo esgotado':x.message);throw new Error([...new Set(errs)].join(', '))}
-  finally{clearTimeout(timer)}
+function saveSC(){const ks=Object.keys(SC);if(ks.length>1500)ks.sort((a,b)=>SC[a].t-SC[b].t).slice(0,ks.length-1500).forEach(k=>delete SC[k]);LS.set('sigcache',SC)}
+async function fetchBatch(batch,ms){
+  const now=Date.now();
+  const q=`[out:json][timeout:25];(${batch.map(k=>{const b=tileBox(k);return`node["highway"="traffic_signals"](${b});node["crossing"="traffic_signals"](${b});node["highway"="speed_camera"](${b});`}).join('')});out qt;`;
+  const els=await raceOverpass(q,ms),by={};batch.forEach(k=>by[k]={n:[],c:[]});
+  for(const e of els){const k=tkey(e.lat,e.lon);if(!by[k])continue;const la=+e.lat.toFixed(6),lo=+e.lon.toFixed(6);
+    if(e.tags&&e.tags.highway==='speed_camera')by[k].c.push([la,lo,parseInt(e.tags.maxspeed)||0]);else by[k].n.push([la,lo])}
+  for(const k of batch)SC[k]={t:now,n:by[k].n,c:by[k].c};
 }
-async function signalsFor(rs){
-  const now=Date.now(),tiles=tilesFor(rs),miss=tiles.filter(k=>!SC[k]||!SC[k].c||now-SC[k].t>SIGTTL);
-  for(let i=0;i<miss.length;i+=30){
-    const batch=miss.slice(i,i+30);
-    const q=`[out:json][timeout:25];(${batch.map(k=>{const b=tileBox(k);return`node["highway"="traffic_signals"](${b});node["crossing"="traffic_signals"](${b});node["highway"="speed_camera"](${b});`}).join('')});out qt;`;
-    const els=await raceOverpass(q),by={};batch.forEach(k=>by[k]={n:[],c:[]});
-    for(const e of els){const k=tkey(e.lat,e.lon);if(!by[k])continue;const la=+e.lat.toFixed(6),lo=+e.lon.toFixed(6);
-      if(e.tags&&e.tags.highway==='speed_camera')by[k].c.push([la,lo,parseInt(e.tags.maxspeed)||0]);else by[k].n.push([la,lo])}
-    for(const k of batch)SC[k]={t:now,n:by[k].n,c:by[k].c};
-  }
-  if(miss.length){const ks=Object.keys(SC);if(ks.length>1500)ks.sort((a,b)=>SC[a].t-SC[b].t).slice(0,ks.length-1500).forEach(k=>delete SC[k]);LS.set('sigcache',SC)}
-  return{n:tiles.flatMap(k=>SC[k]?SC[k].n:[]),c:tiles.flatMap(k=>SC[k]&&SC[k].c?SC[k].c:[])};
+/* baixa regiões em lotes de 10, dois por vez, e tenta de novo as que falharem */
+let fetching=Promise.resolve();
+function fetchTiles(keys,onProg){
+  const job=fetching.then(async()=>{
+    keys=keys.filter(k=>!SC[k]||!SC[k].c||Date.now()-SC[k].t>SIGTTL);if(!keys.length)return{failed:0,err:''};
+    const batches=[];for(let i=0;i<keys.length;i+=10)batches.push(keys.slice(i,i+10));
+    let lastErr='',ok=0;
+    const run=async(list,ms)=>{const q=[...list],fail=[];
+      const worker=async()=>{while(q.length){const b=q.shift();try{await fetchBatch(b,ms);ok++}catch(e){fail.push(b);lastErr=e.message}onProg&&onProg(ok,batches.length)}};
+      await Promise.all([worker(),worker()]);return fail};
+    let failed=await run(batches,25000);
+    if(failed.length){await new Promise(r=>setTimeout(r,1500));failed=await run(failed,35000)}
+    saveSC();return{failed:failed.length,err:lastErr};
+  });
+  fetching=job.catch(()=>{});return job;
 }
+async function signalsFor(rs,onProg){
+  const tiles=tilesFor(rs),res=await fetchTiles(tiles,onProg);
+  const have=tiles.filter(k=>SC[k]&&SC[k].c);
+  if(!have.length)throw new Error(res.err||'sem dados');
+  const miss=tiles.length-have.length;
+  return{n:have.flatMap(k=>SC[k].n),c:have.flatMap(k=>SC[k].c),partial:miss?`${miss} de ${tiles.length} regiões sem dados`:null,err:res.err};
+}
+/* baixa antecipadamente os semáforos num quadrado de ~10 km ao seu redor */
+function prefetchAround(p){const i0=Math.floor(p.lat/TS),j0=Math.floor(p.lon/TS),keys=[];
+  for(let i=-2;i<=2;i++)for(let j=-2;j<=2;j++)keys.push((i0+i)+':'+(j0+j));fetchTiles(keys).catch(()=>{})}
 function bboxOk(r){let a=90,b=-90,c=180,d=-180;for(const p of r.pts){if(p[0]<a)a=p[0];if(p[0]>b)b=p[0];if(p[1]<c)c=p[1];if(p[1]>d)d=p[1]}
   const pad=.0004;return n=>!(n[0]<a-pad||n[0]>b+pad||n[1]<c-pad||n[1]>d+pad)}
 function assignSignals(r,nodes){
@@ -712,7 +759,7 @@ function onGeo(g){
   if(nav&&nav.sim)return;
   curSpeed=p.speed;
   if(!nav)drawPos(p,heading);
-  if(firstFix&&!nav&&!rec){firstFix=false;map.jumpTo({center:[p.lon,p.lat],zoom:15});updateHere()}
+  if(firstFix&&!nav&&!rec){firstFix=false;map.jumpTo({center:[p.lon,p.lat],zoom:15});updateHere();setTimeout(()=>prefetchAround(p),1500)}
   if(rec)recFix(p);
   if(nav)navUpdate(p);else if(rec)recUI(p);
 }
@@ -795,6 +842,7 @@ function startPhrase(r){
   if(r.nSig!=null)s+=`, com ${r.nSig} semáforo${r.nSig===1?'':'s'}${r.cams.length?` e ${r.cams.length} radar${r.cams.length>1?'es':''}`:''} no caminho`;s+='.';
   if(stops.length)s+=` ${stops.length===1?'Uma parada':stops.length+' paradas'} no trajeto.`;
   if(r.variant)s+=` Vamos pelo caminho "${r.variant}".`;
+  if(r.detour)s+=' Peguei um desvio para fugir dos trechos com mais semáforos.';
   const jams=r.jams.filter(j=>j.cat==='JAM').length;
   s+=jams?` Tem ${jams} ponto${jams>1?'s':''} de lentidão na rota.`:' O trânsito está fluindo bem.';
   if(r.hist&&r.hist.n>=2)s+=` ${r.hist.bucket?'Nesse horário você':'Você'} costuma levar ${spT(r.hist.avg)} por aqui.`;
@@ -842,18 +890,49 @@ async function addVariants(rs,from,to,trip){
   for(const vr of res){if(!vr)continue;ok++;const dup=rs.find(r=>overlap(r,vr)>.9&&overlap(vr,r)>.9);if(dup)dup.variant=vr.variant;else rs.push(vr)}
   return ok;
 }
-async function addSignals(rs){
-  if(rs[0].len>300000){rs.forEach(r=>r.sigState='skip');return'rota acima de 300 km'}
-  try{const d=await signalsFor(rs);rs.forEach(r=>{assignSignals(r,d.n);assignCams(r,d.c);r.sigState='ok'});return null}
-  catch(e){rs.forEach(r=>r.sigState='err');return e.message}
+async function addSignals(rs,onProg){
+  if(rs[0].len>300000){rs.forEach(r=>r.sigState='skip');return{err:'rota acima de 300 km'}}
+  try{const d=await signalsFor(rs,onProg);rs.forEach(r=>{assignSignals(r,d.n);assignCams(r,d.c);r.sigState='ok';r.sigPartial=!!d.partial});
+    return d.partial?{warn:d.partial}:null}
+  catch(e){rs.forEach(r=>r.sigState='err');return{err:e.message}}
 }
-async function buildRoutes(from,to,quiet){
+/* trechos de ~900 m com 3+ semáforos, os mais custosos primeiro (usa o tempo aprendido de cada semáforo) */
+function hotZones(r,win=900,minN=3){
+  const s=r.sig||[],zs=[];
+  for(let i=0;i<s.length;i++){let j=i;while(j+1<s.length&&s[j+1].off-s[i].off<=win)j++;
+    if(j-i+1>=minN){let c=0;for(let k=i;k<=j;k++)c+=sigCost(s[k]);zs.push({i,j,c})}}
+  zs.sort((a,b)=>b.c-a.c);const pick=[];
+  for(const z of zs){if(pick.some(q=>!(z.j<q.i||z.i>q.j)))continue;pick.push(z);if(pick.length>=2)break}
+  return pick.map(z=>{const ss=s.slice(z.i,z.j+1),la=ss.map(x=>x.lat),lo=ss.map(x=>x.lon),pd=.0006;
+    return[[Math.min(...la)-pd,Math.min(...lo)-pd],[Math.max(...la)+pd,Math.max(...lo)+pd]]});
+}
+/* pede à TomTom rotas que evitam esses trechos e guarda só as que melhoram algo */
+async function addSignalDetours(rs,from,to){
+  const base=rs.filter(r=>!r.walk&&r.sig&&!r.detour).sort((a,b)=>score(a)-score(b)).slice(0,2);if(!base.length)return 0;
+  const near=(rc,p,pad)=>p.lat>rc[0][0]-pad&&p.lat<rc[1][0]+pad&&p.lon>rc[0][1]-pad&&p.lon<rc[1][1]+pad;
+  const reqs=[];
+  base.forEach((r,bi)=>{const z=hotZones(r).filter(rc=>![from,to,...stops].some(p=>near(rc,p,.002)));if(!z.length)return;
+    z.slice(0,bi?1:2).forEach(rc=>reqs.push([rc]));if(!bi&&z.length>1)reqs.push(z.slice(0,2))});
+  if(!reqs.length)return 0;
+  const box=([sw,ne])=>({southWestCorner:{latitude:sw[0],longitude:sw[1]},northEastCorner:{latitude:ne[0],longitude:ne[1]}});
+  const got=await Promise.all(reqs.slice(0,4).map(rects=>ttRoute([from,...stops,to],{maxAlternatives:stops.length?'0':'1'},{avoidAreas:{rectangles:rects.map(box)}})
+    .then(j=>(j.routes||[]).map(parseRoute)).catch(()=>[])));
+  const bestT=Math.min(...base.map(r=>r.time)),fresh=[];
+  for(const r of got.flat()){if(r.time>bestT*1.4)continue;if([...rs,...fresh].some(x=>overlap(x,r)>.9&&overlap(r,x)>.9))continue;r.detour=true;rodCheck(r);fresh.push(r)}
+  if(!fresh.length)return 0;
+  try{const d=await signalsFor(fresh);fresh.forEach(r=>{assignSignals(r,d.n);assignCams(r,d.c);r.sigState='ok';r.sigPartial=!!d.partial})}catch(e){return 0}
+  const minSig=Math.min(...base.map(r=>r.nSig)),bestScore=score(base[0]);
+  const keep=fresh.filter(r=>r.nSig<minSig||score(r)<bestScore).sort((a,b)=>score(a)-score(b)).slice(0,3);
+  keep.forEach(matchAlerts);rs.push(...keep);return keep.length;
+}
+async function buildRoutes(from,to,quiet,detours){
   const rs=await calcRoutes(from,to,{stops});
   if(!rs.length)throw new Error('nenhuma rota encontrada');
   const trip=stops.length?null:activeTrip;
   if(trip&&trip.variants.length)await addVariants(rs,from,to,trip);
   rs.forEach(r=>rodCheck(r));await addZoneAlt(rs,from,to);
-  const err=await addSignals(rs);if(err&&!quiet)toast('Semáforos: '+err);
+  const sres=await addSignals(rs);if(sres&&sres.err&&!quiet)toast('Semáforos: '+sres.err);
+  if(detours&&S.sigAlt&&!(sres&&sres.err))try{await addSignalDetours(rs,from,to)}catch(e){}
   rs.forEach(matchAlerts);
   if(trip)applyHistory(trip,rs);
   rs.sort((a,b)=>score(a)-score(b));
@@ -861,15 +940,34 @@ async function buildRoutes(from,to,quiet){
 }
 const LD={t:{},cur:null,
   show(){this.t={};this.cur=null;$('lTitle').textContent='Calculando rotas';
-    $('lSteps').innerHTML=[['gps','Localizando você'],['rotas','Buscando rotas com trânsito ao vivo'],['var','Calculando seus caminhos gravados'],['rod','Verificando o rodízio'],['sem','Contando semáforos e radares'],['hist','Aplicando seu histórico']]
+    $('lSteps').innerHTML=[['gps','Localizando você'],['rotas','Buscando rotas com trânsito ao vivo'],['var','Calculando seus caminhos gravados'],['rod','Verificando o rodízio'],['sem','Contando semáforos e radares'],['alt','Procurando desvios com menos semáforos'],['hist','Aplicando seu histórico']]
       .map(([id,t])=>`<li id="ls-${id}"><i></i><span>${t}</span><small></small></li>`).join('');
-    $('lSkip').hidden=true;$('lSkip').textContent='Ver rotas agora';$('load').style.display='flex'},
+    $('lSkip').hidden=true;$('lRetry').hidden=true;$('lSkip').textContent='Ver rotas agora';$('load').style.display='flex'},
   set(id,st,note){const li=$('ls-'+id);if(!li)return;li.className=st;const s=li.querySelector('small');
-    if(st==='a'){this.t[id]=performance.now();this.cur=id;s.textContent=note||''}
+    if(st==='a'){if(!(id in this.t))this.t[id]=performance.now();this.cur=id;s.textContent=note||''}
     else if(st==='ok'||st==='err'){const dt=((performance.now()-(this.t[id]??performance.now()))/1000).toFixed(1).replace('.',',')+' s';s.textContent=note?note+' · '+dt:dt}},
   hide(){$('load').style.display='none'}};
 $('lSkip').onclick=()=>LD.hide();
-let goJob=0,userPicked=false;
+let goJob=0,userPicked=false,lastTrip=null,lastFrom=null;
+async function countSignals(job,trip,from){
+  lastTrip=trip;lastFrom=from;const rs=routes;
+  LD.set('sem','a',Object.keys(SC).length?'conferindo dados guardados':'primeira vez nesta região');
+  const res=await addSignals(rs,(a,b)=>LD.set('sem','a',`baixando ${a} de ${b} lote(s) de regiões`));
+  if(job!==goJob)return;
+  const err=res&&res.err,warn=res&&res.warn;
+  LD.set('sem',err?'err':'ok',err||rs.map(r=>r.nSig).join(' / ')+' semáforos'+(warn?' (parcial)':''));
+  if(S.sigAlt&&!err&&from){LD.set('alt','a','analisando trechos com muitos semáforos');let n=0;try{n=await addSignalDetours(rs,from,dest)}catch(e){}
+    if(job!==goJob)return;LD.set('alt','ok',n?`${n} desvio(s) encontrado(s)`:'nenhum desvio melhor');renderList()}
+  else LD.set('alt','skip');
+  if(trip&&trip.log.length){LD.set('hist','a');applyHistory(trip,rs);LD.set('hist','ok',trip.log.length+' viagem(ns)')}else LD.set('hist','skip');
+  const cur=routes[sel];routes.sort((a,b)=>score(a)-score(b));sel=userPicked?routes.indexOf(cur):0;
+  drawRoutes(!userPicked);renderList();
+  $('status').textContent=(err?'Semáforos indisponíveis agora ('+err+'). Rotas ordenadas só pelo trânsito. ':warn?'Contagem parcial: '+warn+'. ':'')+(trip?`Rota salva: ${trip.name} · ${trip.log.length} viagem(ns) no histórico`:'');
+  if(err||warn){$('lTitle').textContent=err?'Rotas prontas, sem semáforos':'Rotas prontas, contagem parcial';$('lSkip').textContent='Ver rotas';$('lSkip').hidden=false;$('lRetry').hidden=false}
+  else setTimeout(()=>{if(job===goJob)LD.hide()},600);
+}
+$('lRetry').onclick=async()=>{if(!routes.length)return;$('lRetry').hidden=true;$('lTitle').textContent='Contando semáforos de novo';
+  routes.forEach(r=>r.sigState='pending');renderList();await new Promise(r=>setTimeout(r,800));await countSignals(goJob,lastTrip,lastFrom)};
 async function go(){
   hideSug();
   if(!S.key){openCfg();return}
@@ -891,16 +989,7 @@ async function go(){
     if(job!==goJob)return;
     rs.forEach(r=>{r.sigState='pending';matchAlerts(r)});routes=rs;sel=0;drawRoutes(true);renderList();$('startRow').hidden=false;$('moreRow').hidden=false;
     $('lSkip').hidden=false;
-    LD.set('sem','a',Object.keys(SC).length?'usando dados guardados':'primeira vez nesta região');
-    const err=await addSignals(rs);
-    if(job!==goJob)return;
-    LD.set('sem',err?'err':'ok',err||rs.map(r=>r.nSig).join(' / ')+' semáforos');
-    if(trip&&trip.log.length){LD.set('hist','a');applyHistory(trip,rs);LD.set('hist','ok',trip.log.length+' viagem(ns)')}else LD.set('hist','skip');
-    const cur=routes[sel];routes.sort((a,b)=>score(a)-score(b));sel=userPicked?routes.indexOf(cur):0;
-    drawRoutes(!userPicked);renderList();
-    $('status').textContent=(err?'Semáforos indisponíveis agora ('+err+'). Rotas ordenadas só pelo trânsito. ':'')+(trip?`Rota salva: ${trip.name} · ${trip.log.length} viagem(ns) no histórico`:'');
-    if(err){$('lTitle').textContent='Rotas prontas, sem semáforos';$('lSkip').textContent='Ver rotas';$('lSkip').hidden=false}
-    else setTimeout(()=>{if(job===goJob)LD.hide()},600);
+    await countSignals(job,trip,from);
     updateHere();
   }catch(e){
     if(LD.cur)LD.set(LD.cur,'err',e.message);
@@ -927,9 +1016,9 @@ function renderList(){
     const slow=(r.sig||[]).filter(s=>{const L2=learned(s);return L2&&L2.avg>=40}).length;
     const jams=r.jams.filter(j=>j.cat==='JAM').length,closed=r.jams.some(j=>j.cat==='ROAD_CLOSURE');
     const t=r.time*r.factor;
-    const sigTxt=r.sigState==='pending'?'<span class="sig pulse">contando semáforos…</span>':`<span class="sig">${r.nSig==null?'semáforos: indisponível':r.nSig+' semáforo'+(r.nSig===1?'':'s')}${slow?` (${slow} demorado${slow>1?'s':''})`:''}</span>`;
+    const sigTxt=r.sigState==='pending'?'<span class="sig pulse">contando semáforos…</span>':`<span class="sig">${r.nSig==null?'semáforos: indisponível':(r.sigPartial?'≥ ':'')+r.nSig+' semáforo'+(r.nSig===1?'':'s')}${slow?` (${slow} demorado${slow>1?'s':''})`:''}</span>`;
     return`<div class="card${i===sel?' sel':''}" data-i="${i}">
-    <div><span class="t">${fmtT(t)}</span>${i===0?'<span class="tag best">Melhor</span>':''}${i===fastest&&i!==0?'<span class="tag fast">Mais rápida</span>':''}${r.variant?`<span class="tag var">${esc(r.variant)}</span>`:''}${r.rod?`<span class="tag rod">Rodízio às ${hhmm(r.rod.t)}</span>`:''}</div>
+    <div><span class="t">${fmtT(t)}</span>${i===0?'<span class="tag best">Melhor</span>':''}${i===fastest&&i!==0?'<span class="tag fast">Mais rápida</span>':''}${r.variant?`<span class="tag var">${esc(r.variant)}</span>`:''}${r.detour?'<span class="tag var">Desvio de semáforos</span>':''}${r.rod?`<span class="tag rod">Rodízio às ${hhmm(r.rod.t)}</span>`:''}</div>
     <div class="m"><span>${fmtD(r.len)} · chega ${clock(t)}</span>${sigTxt}${r.cams.length?`<span class="cam">${r.cams.length} radar${r.cams.length>1?'es':''}</span>`:''}${r.delay>60?`<span class="del">trânsito +${fmtT(r.delay)}</span>`:'<span>trânsito livre</span>'}${jams?`<span class="del">${jams} lentidão${jams>1?'ões':''}</span>`:''}${closed?'<span class="del">via fechada</span>':''}${r.alerts.length?`<span class="al">${r.alerts.length} alerta${r.alerts.length>1?'s':''} seu${r.alerts.length>1?'s':''}</span>`:''}</div>
     ${r.hist?`<div class="h">Seu histórico: ~${fmtT(r.hist.avg)} em ${r.hist.n} viagem(ns)${r.hist.bucket?' neste horário':''}${r.factor!==1?` · previsão TomTom ${fmtT(r.time)} ajustada`:''}</div>`:''}</div>`}).join('');
 }
@@ -1170,7 +1259,7 @@ async function reroute(pos,manual){
 async function checkBetter(){
   if(!nav||nav.sim||nav.walk||nav.busy||!lastPos||Date.now()-nav.lastChk<240000)return;
   nav.lastChk=Date.now();
-  try{const rs=await buildRoutes(lastPos,dest,true);if(!nav)return;
+  try{const rs=await buildRoutes(lastPos,dest,true,true);if(!nav)return;
     const r=nav.r,rem=r.len-nav.off,cur=r.time*r.factor*(rem/r.len)+sigSum(r,nav.off)+(r.rod&&r.rod.off>nav.off?3600:0),best=score(rs[0]);
     if(best<cur-120){routes=rs;sel=0;Object.assign(nav,{r:rs[0],idx:0,off:0,spoken:{},ann:{},offCnt:0,half:false});drawRoutes();
       const gain=cur-best;say(fill(pick(P.better),{t:spT(gain)}),2);toast('Rota trocada: ~'+fmtT(gain)+' a menos')}
@@ -1326,6 +1415,15 @@ $('cfgSave').onclick=()=>{const old={key:S.key,map:S.mapStyle,ck:S.cartoKey,cs:S
   drawZone();updateHere();if(routes.length&&!nav){routes.forEach(r=>rodCheck(r));routes.sort((a,b)=>score(a)-score(b));sel=0;drawRoutes();renderList()}
   toast('Configurações salvas.')};
 $('cfgBtn').onclick=openCfg;
+$('ovTest').onclick=async()=>{
+  const out=$('ovOut');out.textContent='Testando…';
+  const q='[out:json][timeout:10];node["highway"="traffic_signals"](-23.5620,-46.6600,-23.5600,-46.6540);out qt;';
+  const rows=await Promise.all(OVP.map(async u=>{const c=new AbortController(),t=setTimeout(()=>c.abort(),15000),t0=performance.now();
+    try{const els=await ovOne(u,q,c.signal);return`✓ ${host(u)} – ${((performance.now()-t0)/1000).toFixed(1).replace('.',',')} s (${els.length} semáforos de teste)`}
+    catch(e){return'✕ '+e.message}finally{clearTimeout(t)}}));
+  const n=Object.keys(SC).length;
+  out.innerHTML=rows.map(esc).join('<br>')+`<br>${n} região(ões) de ~2 km guardada(s) no celular.`;
+};
 $('exportBtn').onclick=()=>{const b=new Blob([JSON.stringify(DB)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(b);
   a.download='rota-verde-historico-'+new Date().toLocaleDateString('pt-BR').replace(/\//g,'-')+'.json';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)};
 $('importBtn').onclick=()=>$('importIn').click();
@@ -1342,6 +1440,7 @@ $('pen').oninput=e=>{S.pen=+e.target.value;$('penV').textContent=S.pen+' s';save
   if(routes.length&&!nav){const cur=routes[sel];routes.sort((a,b)=>score(a)-score(b));sel=routes.indexOf(cur);renderList()}};
 [['avTolls','tollRoads'],['avMotor','motorways'],['avFerry','ferries'],['avUnpaved','unpavedRoads']].forEach(([id,v])=>{
   $(id).checked=S.avoid.includes(v);$(id).onchange=e=>{S.avoid=S.avoid.filter(x=>x!==v);if(e.target.checked)S.avoid.push(v);saveS();if(dest&&routes.length&&!nav)go()}});
+$('sigAlt').checked=S.sigAlt;$('sigAlt').onchange=e=>{S.sigAlt=e.target.checked;saveS();if(dest&&routes.length&&!nav)go()};
 $('trafLayer').checked=S.traf;$('trafLayer').onchange=e=>{S.traf=e.target.checked;saveS();setTraffic()};
 $('voiceOpt').checked=S.voice;$('voiceOpt').onchange=e=>{S.voice=e.target.checked;saveS();voiceLbl()};
 const voiceLbl=()=>$('voiceBtn').textContent='Voz: '+(S.voice?'ligada':'desligada');voiceLbl();
