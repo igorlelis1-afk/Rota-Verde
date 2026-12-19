@@ -1,0 +1,50 @@
+{
+ "gerado": "2026-12-19",
+ "fontes": [
+  {
+   "id": "sp",
+   "nome": "São Paulo – CET (GeoSampa)",
+   "qtd": 6367,
+   "atualizado": "2026-12-19",
+   "status": "ok"
+  },
+  {
+   "id": "bh",
+   "nome": "Belo Horizonte – BHTrans",
+   "qtd": 0,
+   "atualizado": null,
+   "status": "erro: falha ao baixar https://ckan.pbh.gov.br/api/3/action/package_show?id=sinalizacao-semaforica: HTTP/1.0 5033 Service Unavailable\r\n"
+  },
+  {
+   "id": "recife",
+   "nome": "Recife – Prefeitura",
+   "qtd": 67,
+   "atualizado": "2026-12-19",
+   "status": "ok"
+  }
+ ],
+ "tiles": [
+  "-235_-464",
+  "-235_-465",
+  "-235_-466",
+  "-235_-467",
+  "-235_-468",
+  "-236_-464",
+  "-236_-465",
+  "-236_-466",
+  "-236_-467",
+  "-236_-468",
+  "-237_-465",
+  "-237_-466",
+  "-237_-467",
+  "-237_-468",
+  "-237_-469",
+  "-238_-467",
+  "-238_-468",
+  "-239_-468",
+  "-81_-349",
+  "-81_-350",
+  "-82_-349",
+  "-82_-350"
+ ]
+}
