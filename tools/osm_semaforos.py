@@ -40,6 +40,30 @@ def ler_poly(caminho):
     return aneis
 
 
+# Contorno aproximado do Sudeste (SP, MG, RJ, ES), usado se o .poly não puder ser baixado.
+# É recolhido ~0,3° para dentro: perto das divisas o app continua consultando o Overpass.
+SUDESTE_APROX = [(-53.1, -22.5), (-52.2, -21.6), (-51.6, -20.7), (-51.0, -20.0), (-50.9, -19.5),
+                 (-47.4, -16.0), (-47.3, -15.5), (-46.0, -14.9), (-44.2, -14.25), (-41.0, -16.0),
+                 (-40.2, -17.9), (-39.7, -18.3), (-39.7, -19.5), (-40.3, -20.3), (-40.95, -21.3),
+                 (-41.0, -22.0), (-42.0, -22.97), (-43.2, -23.0), (-44.2, -23.0), (-45.0, -23.6),
+                 (-46.3, -24.0), (-48.0, -25.2), (-49.5, -23.4), (-53.1, -22.5)]
+
+
+LITORAL = set(range(11, 22))  # índices dos vértices do litoral (de ES até o sul de SP)
+
+
+def contorno_aprox():
+    """Divisas com outros estados recolhidas 0,3° para dentro; litoral empurrado 0,15° para o mar."""
+    cx = sum(p[0] for p in SUDESTE_APROX) / len(SUDESTE_APROX)
+    cy = sum(p[1] for p in SUDESTE_APROX) / len(SUDESTE_APROX)
+    anel = []
+    for i, (x, y) in enumerate(SUDESTE_APROX):
+        d = math.hypot(x - cx, y - cy) or 1
+        k = -0.15 if i in LITORAL else 0.3
+        anel.append((x + (cx - x) / d * k, y + (cy - y) / d * k))
+    return [anel]
+
+
 def dentro(lon, lat, aneis):
     for anel in aneis:
         c = False
@@ -79,7 +103,12 @@ def cobertura(aneis):
 def main():
     if len(sys.argv) < 3:
         raise SystemExit(__doc__)
-    aneis = ler_poly(sys.argv[2])
+    try:
+        aneis = ler_poly(sys.argv[2])
+        print("contorno: arquivo .poly")
+    except (OSError, SystemExit, ValueError, IndexError):
+        aneis = contorno_aprox()
+        print("contorno: aproximado embutido (o .poly não estava disponível)")
     regioes, nsig, ncam = {}, 0, 0
     for linha in open(sys.argv[1], encoding="utf-8"):
         linha = linha.strip().lstrip("\x1e")
