@@ -682,7 +682,8 @@ function fetchTiles(keys,onProg){
   fetching=job.catch(()=>{});return job;
 }
 async function signalsFor(rs,onProg){
-  const tiles=tilesFor(rs),[res]=await Promise.all([fetchTiles(tiles,onProg),govLoad(tiles)]);
+  const tiles=tilesFor(rs);await osmFill(tiles);
+  const[res]=await Promise.all([fetchTiles(tiles,onProg),govLoad(tiles)]);
   const have=tiles.filter(k=>SC[k]&&SC[k].c),gov=govPts(tiles).length;
   if(!have.length&&!gov&&!DB.mySig.length)throw new Error(res.err||'sem dados');
   if(!have.length&&gov)return{...localSignals(tiles),partial:'só base oficial da prefeitura (OpenStreetMap indisponível)',err:res.err};
@@ -698,6 +699,23 @@ const govKey=k=>{const[i,j]=k.split(':').map(Number);return Math.floor(i/5)+'_'+
 async function govLoad(tiles){const g=await govIndex();const need=[...new Set(tiles.map(govKey))].filter(k=>g.tiles.has(k)&&!GT[k]);
   await Promise.all(need.map(k=>fetch('semaforos/t/'+k+'.json').then(r=>r.ok?r.json():[]).then(a=>{GT[k]=a}).catch(()=>{GT[k]=[]})))}
 const govPts=tiles=>[...new Set(tiles.map(govKey))].flatMap(k=>GT[k]||[]);
+/* OpenStreetMap do Sudeste pré-processado pelo GitHub (Geofabrik): evita consultar o Overpass nas regiões cobertas */
+let OSMI=null;const OT={};
+async function osmIndex(){if(OSMI)return OSMI;
+  try{const r=await fetch('osm/index.json',{cache:'no-cache'});if(!r.ok)throw 0;const j=await r.json();OSMI={cov:j.cobertura||{},tiles:new Set(j.tiles||[]),info:j}}
+  catch(e){OSMI={cov:null,tiles:new Set(),info:null}}return OSMI}
+function osmCovered(g){const[i,j]=g.split('_').map(Number),f=OSMI.cov&&OSMI.cov[i];return!!f&&f.some(([a,b])=>j>=a&&j<=b)}
+async function osmFill(tiles){
+  const o=await osmIndex();if(!o.cov)return 0;const gen=o.info.gerado,byG={};
+  for(const k of tiles){if(SC[k]&&SC[k].osm===gen)continue;const g=govKey(k);if(osmCovered(g))(byG[g]=byG[g]||[]).push(k)}
+  let n=0;
+  await Promise.all(Object.keys(byG).map(async g=>{
+    let d=OT[g];
+    if(!d){d=o.tiles.has(g)?await fetch('osm/t/'+g+'.json').then(r=>r.ok?r.json():null).catch(()=>null):{n:[],c:[]};if(!d)return;OT[g]=d}
+    for(const k of byG[g]){SC[k]={t:Date.now(),osm:gen,n:d.n.filter(p=>tkey(p[0],p[1])===k),c:d.c.filter(p=>tkey(p[0],p[1])===k)};n++}
+  }));
+  if(n)saveSC();return n;
+}
 /* semáforos já guardados + oficiais + os adicionados por você */
 function localSignals(tiles){const have=tiles.filter(k=>SC[k]&&SC[k].c);
   return{n:[...have.flatMap(k=>SC[k].n),...govPts(tiles).map(p=>[p[0],p[1]]),...DB.mySig.map(m=>[m.lat,m.lon])],c:have.flatMap(k=>SC[k].c)}}
@@ -706,7 +724,7 @@ function reassignSignals(){const rs=nav?[nav.r]:routes;if(!rs.length)return;cons
   if(!nav){const cur=routes[sel];routes.sort((a,b)=>score(a)-score(b));sel=routes.indexOf(cur);renderList()}drawRoutes()}
 /* baixa antecipadamente os semáforos num quadrado de ~10 km ao seu redor */
 function prefetchAround(p){const i0=Math.floor(p.lat/TS),j0=Math.floor(p.lon/TS),keys=[];
-  for(let i=-2;i<=2;i++)for(let j=-2;j<=2;j++)keys.push((i0+i)+':'+(j0+j));fetchTiles(keys).catch(()=>{})}
+  for(let i=-2;i<=2;i++)for(let j=-2;j<=2;j++)keys.push((i0+i)+':'+(j0+j));osmFill(keys).catch(()=>{}).then(()=>fetchTiles(keys)).catch(()=>{})}
 function bboxOk(r){let a=90,b=-90,c=180,d=-180;for(const p of r.pts){if(p[0]<a)a=p[0];if(p[0]>b)b=p[0];if(p[1]<c)c=p[1];if(p[1]>d)d=p[1]}
   const pad=.0004;return n=>!(n[0]<a-pad||n[0]>b+pad||n[1]<c-pad||n[1]>d+pad)}
 function assignSignals(r,nodes){
@@ -1473,8 +1491,10 @@ $('askIn').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('askOk').click
 function fillVoices(){const vs=sysVoices();$('sysVoice').innerHTML='<option value="">Automática (melhor pt-BR)</option>'+vs.map(v=>`<option value="${esc(v.name)}"${v.name===S.sysVoice?' selected':''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')}
 try{speechSynthesis.onvoiceschanged=fillVoices}catch(e){}
 function cfgUI(){const g=$('engine').value==='google',a=$('engine').value==='android';$('gBox').hidden=!g;$('sysBox').hidden=g||a||APP;$('aBox').hidden=!(APP&&(a||(!g&&!('speechSynthesis'in window))));$('cartoBox').hidden=$('mapStyle').value!=='carto'}
-async function govInfoText(){const g=await govIndex();if(!g.info)return'Base oficial de semáforos: não instalada no site (pasta semaforos/).';
-  return'Base oficial de semáforos ('+g.info.gerado+'): '+g.info.fontes.map(f=>`${f.nome} ${f.qtd.toLocaleString('pt-BR')}${f.status==='ok'?'':' (última atualização falhou)'}`).join(' · ')+'.'}
+async function govInfoText(){const[g,o]=await Promise.all([govIndex(),osmIndex()]);
+  const ot=o.info?` OpenStreetMap ${o.info.regiao} (${o.info.gerado}): ${o.info.semaforos.toLocaleString('pt-BR')} semáforos e ${o.info.radares.toLocaleString('pt-BR')} radares, sem depender do Overpass.`:'';
+  if(!g.info)return'Base oficial de semáforos: não instalada no site (pasta semaforos/).'+ot;
+  return'Base oficial de semáforos ('+g.info.gerado+'): '+g.info.fontes.map(f=>`${f.nome} ${f.qtd.toLocaleString('pt-BR')}${f.status==='ok'?'':' (última atualização falhou)'}`).join(' · ')+'.'+ot}
 function learnInfo(){govInfoText().then(t=>{const o=$('ovOut');if(o&&!o.textContent)o.textContent=t});const all=Object.values(DB.sig).flat(),m=all.filter(e=>e.n>=2),slow=m.filter(e=>e.w/e.n>=40).length;
   const trips=DB.trips.reduce((a,t)=>a+t.log.length,0);
   $('learnInfo').textContent=`${m.length} semáforo(s) com tempo medido (${slow} demorado${slow===1?'':'s'}), ${DB.trips.length} rota(s) salva(s), ${trips} viagem(ns) no histórico, ${DB.alerts.length} alerta(s) seu(s), ${DB.mySig.length} semáforo(s) adicionado(s) por você. Os dados ficam só neste navegador: exporte de vez em quando para não perder.`}
