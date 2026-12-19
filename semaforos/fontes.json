@@ -1,0 +1,26 @@
+[
+  {
+    "id": "sp",
+    "nome": "São Paulo – CET (GeoSampa)",
+    "tipo": "wfs",
+    "url": "https://wfs.geosampa.prefeitura.sp.gov.br/geoserver/geoportal/wfs",
+    "camada": "geoportal:semaforo",
+    "utm_zona": 23
+  },
+  {
+    "id": "bh",
+    "nome": "Belo Horizonte – BHTrans",
+    "tipo": "ckan",
+    "api": "https://ckan.pbh.gov.br",
+    "pacote": "sinalizacao-semaforica",
+    "utm_zona": 23
+  },
+  {
+    "id": "recife",
+    "nome": "Recife – Prefeitura",
+    "tipo": "ckan_busca",
+    "api": "http://dados.recife.pe.gov.br",
+    "busca": "semaforos",
+    "utm_zona": 25
+  }
+]
