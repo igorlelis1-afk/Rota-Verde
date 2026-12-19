@@ -18,12 +18,33 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Baixar e converter as bases das prefeituras
+      - name: Bases oficiais das prefeituras
+        continue-on-error: true
         run: python tools/atualizar_semaforos.py
+
+      - name: Instalar osmium
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+
+      - name: Baixar OpenStreetMap do Sudeste (Geofabrik)
+        id: geofabrik
+        continue-on-error: true
+        run: |
+          B=https://download.geofabrik.de/south-america/brazil
+          curl -fsSL -o sudeste.osm.pbf "$B/sudeste-latest.osm.pbf" || curl -fsSL -o sudeste.osm.pbf "$B/sudeste/sudeste-latest.osm.pbf"
+          curl -fsSL -o sudeste.poly "$B/sudeste.poly" || curl -fsSL -o sudeste.poly "$B/sudeste/sudeste.poly"
+          ls -lh sudeste.osm.pbf sudeste.poly
+
+      - name: Extrair semáforos e radares
+        if: steps.geofabrik.outcome == 'success'
+        continue-on-error: true
+        run: |
+          osmium tags-filter sudeste.osm.pbf n/highway=traffic_signals n/crossing=traffic_signals n/highway=speed_camera -o sinais.osm.pbf --overwrite
+          osmium export sinais.osm.pbf -f geojsonseq -o sinais.geojsonseq --overwrite
+          python tools/osm_semaforos.py sinais.geojsonseq sudeste.poly
 
       - name: Salvar no repositório
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add semaforos
-          if git diff --cached --quiet; then echo "Sem mudanças"; else git commit -m "Atualiza semáforos oficiais" && git push; fi
+          git add semaforos osm 2>/dev/null || git add semaforos
+          if git diff --cached --quiet; then echo "Sem mudanças"; else git commit -m "Atualiza semáforos (prefeituras + OpenStreetMap Sudeste)" && git push; fi
