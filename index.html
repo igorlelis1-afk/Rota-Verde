@@ -202,6 +202,8 @@ body.walk .carOnly{display:none}
     <label class="opt"><input type="checkbox" id="avFerry"> Evitar balsas</label>
     <label class="opt"><input type="checkbox" id="avUnpaved"> Evitar estradas de terra</label>
     <label class="opt"><input type="checkbox" id="trafLayer"> Mostrar trânsito no mapa</label>
+    <label class="opt"><input type="checkbox" id="showAll"> Mostrar todos os semáforos conhecidos</label>
+    <div class="hint">Pontos cinza: semáforos do OpenStreetMap perto da rota. Roxos: os que você adicionou. Toque e segure no mapa para adicionar um semáforo que falta.</div>
     <label class="opt"><input type="checkbox" id="voiceOpt"> Narrador ligado</label>
   </details>
   <div id="status"></div>
@@ -283,7 +285,7 @@ body.walk .carOnly{display:none}
   <button id="testVoice">Testar voz</button>
   <h3>Histórico e aprendizado</h3>
   <p id="learnInfo"></p>
-  <button id="ovTest" style="width:100%">Testar servidores de semáforos</button>
+  <div class="actions"><button id="ovTest">Testar servidores de semáforos</button><button id="ovClear">Baixar semáforos de novo</button></div>
   <div id="ovOut" class="hint" style="margin-top:6px"></div>
   <div class="actions"><button id="exportBtn">Exportar</button><button id="importBtn">Importar</button><button id="clearLearn" class="danger">Apagar</button></div>
   <input type="file" id="importIn" accept="application/json,.json" hidden>
@@ -352,13 +354,13 @@ window.addEventListener('error',e=>{if(e.message==='Script error.'||/maplibre/i.
 const $=id=>document.getElementById(id);
 const LS={get(k,d){try{const v=localStorage.getItem('rv_'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem('rv_'+k,JSON.stringify(v));return true}catch(e){return false}}};
 const S=Object.assign({key:LS.get('key',''),pen:25,avoid:[],traf:true,voice:true,engine:'system',sysVoice:'',gkey:'',gvoice:'pt-BR-Chirp3-HD-Charon',rate:1.05,style:'normal',
-  cartoKey:'',mapStyle:'dark',cartoStyle:'dark_all',pitch:true,headUp:true,rod:false,plate:'',sigAlt:true},LS.get('cfg',{}));
+  cartoKey:'',mapStyle:'dark',cartoStyle:'dark_all',pitch:true,headUp:true,rod:false,plate:'',sigAlt:true,showAll:false},LS.get('cfg',{}));
 /* migração das versões anteriores */
 if(S.tolls&&!S.avoid.includes('tollRoads'))S.avoid.push('tollRoads');delete S.tolls;
 if(['dark_all','voyager','light_all'].includes(S.mapStyle)){S.cartoStyle=S.mapStyle;S.mapStyle=S.cartoKey?'carto':'dark'}
 const saveS=()=>LS.set('cfg',S);
 let DB=LS.get('db',null);if(!DB||!DB.trips)DB={v:1,trips:[],sig:{}};
-DB.sig=DB.sig||{};DB.places=DB.places||{};DB.alerts=DB.alerts||[];if(DB.parked===undefined)DB.parked=null;
+DB.sig=DB.sig||{};DB.mySig=DB.mySig||[];DB.places=DB.places||{};DB.alerts=DB.alerts||[];if(DB.parked===undefined)DB.parked=null;
 const saveDB=()=>{if(!LS.set('db',DB))toast('Armazenamento cheio: exporte o histórico e apague os dados antigos.',5000)};
 const enc=encodeURIComponent;
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -439,7 +441,7 @@ const EMPTY={type:'FeatureCollection',features:[]};
 const fc=f=>({type:'FeatureCollection',features:f});
 const lf=(pts,props)=>({type:'Feature',properties:props||{},geometry:{type:'LineString',coordinates:pts.map(p=>[p[1],p[0]])}});
 const pf=(lat,lon,props)=>({type:'Feature',properties:props||{},geometry:{type:'Point',coordinates:[lon,lat]}});
-const DATA={zone:EMPTY,routes:EMPTY,jams:EMPTY,rec:EMPTY,sigs:EMPTY,cams:EMPTY,alerts:EMPTY};
+const DATA={zone:EMPTY,routes:EMPTY,jams:EMPTY,rec:EMPTY,allsig:EMPTY,sigs:EMPTY,cams:EMPTY,alerts:EMPTY};
 const OFM='https://tiles.openfreemap.org/styles/';
 const rasterStyle=(url,attr,bg)=>({version:8,sources:{base:{type:'raster',tiles:[url],tileSize:256,attribution:attr,maxzoom:19}},layers:[{id:'bg',type:'background',paint:{'background-color':bg}},{id:'base',type:'raster',source:'base'}]});
 function styleFor(kind){
@@ -477,6 +479,7 @@ function addOverlays(){
   add({id:'walk',type:'line',source:'routes',filter:['==',['get','k'],'walk'],layout:round,paint:{'line-color':'#4da3ff','line-width':6,'line-dasharray':[1,1.6]}});
   add({id:'jams',type:'line',source:'jams',layout:round,paint:{'line-color':['get','c'],'line-width':7}});
   add({id:'rec',type:'line',source:'rec',layout:round,paint:{'line-color':'#ff5c5c','line-width':6}});
+  add({id:'allsig',type:'circle',source:'allsig',paint:{'circle-radius':['case',['get','u'],6,4],'circle-color':['case',['get','u'],'#c678dd','#9aa4b2'],'circle-opacity':.85,'circle-stroke-color':'#000','circle-stroke-width':1}});
   add({id:'sigs',type:'circle',source:'sigs',paint:{'circle-radius':['get','r'],'circle-color':['get','c'],'circle-stroke-color':'#000','circle-stroke-width':1.5,'circle-pitch-alignment':'map'}});
   add({id:'cams',type:'circle',source:'cams',paint:{'circle-radius':6,'circle-color':'#4da3ff','circle-stroke-color':'#fff','circle-stroke-width':2}});
   add({id:'alerts',type:'circle',source:'alerts',paint:{'circle-radius':7,'circle-color':'#c678dd','circle-stroke-color':'#fff','circle-stroke-width':2}});
@@ -492,11 +495,20 @@ function popup(e,txt,extra){const d=document.createElement('div');d.className='p
   new maplibregl.Popup({closeButton:false,maxWidth:'240px'}).setLngLat(e.features[0].geometry.coordinates).setDOMContent(d).addTo(map)}
 map.on('click','sigs',e=>popup(e,e.features[0].properties.t));
 map.on('click','cams',e=>popup(e,e.features[0].properties.t));
+map.on('click','allsig',e=>{const pr=e.features[0].properties;if(!pr.u)return popup(e,pr.t);
+  const b=document.createElement('button');b.textContent='Remover semáforo';b.className='danger';
+  b.onclick=()=>{DB.mySig=DB.mySig.filter(m=>m.id!==pr.id);saveDB();document.querySelectorAll('.maplibregl-popup').forEach(p=>p.remove());reassignSignals()};popup(e,pr.t,b)});
 map.on('click','alerts',e=>{const id=e.features[0].properties.id,b=document.createElement('button');b.textContent='Remover alerta';b.className='danger';
   b.onclick=()=>{DB.alerts=DB.alerts.filter(a=>a.id!==id);saveDB();drawAlerts();document.querySelectorAll('.maplibregl-popup').forEach(p=>p.remove())};popup(e,e.features[0].properties.t,b)});
 map.on('click','alt',e=>{if(nav)return;sel=e.features[0].properties.i;userPicked=true;drawRoutes();renderList()});
 ['sigs','cams','alerts','alt'].forEach(l=>{map.on('mouseenter',l,()=>map.getCanvas().style.cursor='pointer');map.on('mouseleave',l,()=>map.getCanvas().style.cursor='')});
 
+/* toque longo no mapa: adicionar semáforo, alerta ou ir para o ponto */
+let lpT=null,lpLast=0;
+function longPress(ll){if(Date.now()-lpLast<1200)return;lpLast=Date.now();onLongPress(ll.lat,ll.lng)}
+map.on('touchstart',e=>{clearTimeout(lpT);if(e.originalEvent.touches&&e.originalEvent.touches.length>1)return;const ll=e.lngLat;lpT=setTimeout(()=>longPress(ll),650)});
+['touchend','touchcancel','dragstart','zoomstart','pitchstart'].forEach(ev=>map.on(ev,()=>clearTimeout(lpT)));
+map.on('contextmenu',e=>longPress(e.lngLat));
 /* marcadores */
 function mkEl(cls,txt){const d=document.createElement('div');d.className='mk '+cls;if(txt)d.textContent=txt;return d}
 let destMk=null,stopMks=[],carMk=null,vehMk=null;
@@ -615,14 +627,14 @@ async function ovOne(u,q,signal,ctx){
   }
 }
 /* começa por 2 servidores; se demorarem 4 s, aciona os outros; usa a primeira resposta */
-function raceOverpass(q,ms=25000){
+function raceOverpass(q,ms=25000,exclude){
   return new Promise((res,rej)=>{
-    const order=ovOrder(),ctx={won:false},ctls=[],errs=[];let started=0,pending=0,done=false,stagger=null;
+    const order=ovOrder().filter(u=>u!==exclude),ctx={won:false},ctls=[],errs=[];let started=0,pending=0,done=false,stagger=null;
     const finish=(v,why)=>{if(done)return;done=true;ctx.won=true;clearTimeout(timer);clearTimeout(stagger);ctls.forEach(c=>c.abort());
       v?res(v):rej(new Error((why?why+' · ':'')+[...new Set(errs)].join(' · ')))};
     const timer=setTimeout(()=>finish(null,'tempo esgotado'),ms);
     const start=()=>{if(done||started>=order.length)return;const u=order[started++],c=new AbortController();ctls.push(c);pending++;
-      ovOne(u,q,c.signal,ctx).then(v=>finish(v)).catch(e=>{errs.push(e.message);pending--;if(started<order.length)start();else if(!pending)finish(null)})};
+      ovOne(u,q,c.signal,ctx).then(v=>finish({els:v,u})).catch(e=>{errs.push(e.message);pending--;if(started<order.length)start();else if(!pending)finish(null)})};
     start();start();stagger=setTimeout(()=>{start();start()},4000);
   });
 }
@@ -633,14 +645,19 @@ function tilesFor(rs){const set=new Set();
   for(const r of rs)for(let o=0;o<=r.len;o+=150){const p=pointAt(r,o);for(const a of[-.0003,.0003])for(const b of[-.0003,.0003])set.add(tkey(p[0]+a,p[1]+b))}
   return[...set]}
 function tileBox(k){const[i,j]=k.split(':').map(Number);return[i*TS,j*TS,(i+1)*TS,(j+1)*TS].map(x=>x.toFixed(4)).join(',')}
-function saveSC(){const ks=Object.keys(SC);if(ks.length>1500)ks.sort((a,b)=>SC[a].t-SC[b].t).slice(0,ks.length-1500).forEach(k=>delete SC[k]);LS.set('sigcache',SC)}
+function saveSC(){let ks=Object.keys(SC).sort((a,b)=>SC[a].t-SC[b].t);if(ks.length>600)ks.splice(0,ks.length-600).forEach(k=>delete SC[k]);
+  while(!LS.set('sigcache',SC)&&ks.length>20){ks.splice(0,Math.ceil(ks.length/2)).forEach(k=>delete SC[k])}}
 async function fetchBatch(batch,ms){
   const now=Date.now();
   const q=`[out:json][timeout:25];(${batch.map(k=>{const b=tileBox(k);return`node["highway"="traffic_signals"](${b});node["crossing"="traffic_signals"](${b});node["highway"="speed_camera"](${b});`}).join('')});out qt;`;
-  const els=await raceOverpass(q,ms),by={};batch.forEach(k=>by[k]={n:[],c:[]});
+  let{els,u}=await raceOverpass(q,ms);
+  /* resposta vazia para várias regiões é suspeita: confere em outro servidor */
+  if(!els.length&&batch.length>=3){try{const r2=await raceOverpass(q,ms,u);if(r2.els.length)els=r2.els}catch(e){}}
+  const by={};batch.forEach(k=>by[k]={n:[],c:[]});
   for(const e of els){const k=tkey(e.lat,e.lon);if(!by[k])continue;const la=+e.lat.toFixed(6),lo=+e.lon.toFixed(6);
     if(e.tags&&e.tags.highway==='speed_camera')by[k].c.push([la,lo,parseInt(e.tags.maxspeed)||0]);else by[k].n.push([la,lo])}
-  for(const k of batch)SC[k]={t:now,n:by[k].n,c:by[k].c};
+  /* regiões sem nenhum semáforo são conferidas de novo no dia seguinte */
+  for(const k of batch)SC[k]={t:by[k].n.length?now:now-SIGTTL+864e5,n:by[k].n,c:by[k].c};
 }
 /* baixa regiões em lotes de 10, dois por vez, e tenta de novo as que falharem */
 let fetching=Promise.resolve();
@@ -661,10 +678,16 @@ function fetchTiles(keys,onProg){
 async function signalsFor(rs,onProg){
   const tiles=tilesFor(rs),res=await fetchTiles(tiles,onProg);
   const have=tiles.filter(k=>SC[k]&&SC[k].c);
-  if(!have.length)throw new Error(res.err||'sem dados');
+  if(!have.length&&!DB.mySig.length)throw new Error(res.err||'sem dados');
   const miss=tiles.length-have.length;
-  return{n:have.flatMap(k=>SC[k].n),c:have.flatMap(k=>SC[k].c),partial:miss?`${miss} de ${tiles.length} regiões sem dados`:null,err:res.err};
+  return{...localSignals(tiles),partial:miss?`${miss} de ${tiles.length} regiões sem dados`:null,err:res.err};
 }
+/* semáforos já guardados + os adicionados por você */
+function localSignals(tiles){const have=tiles.filter(k=>SC[k]&&SC[k].c);
+  return{n:[...have.flatMap(k=>SC[k].n),...DB.mySig.map(m=>[m.lat,m.lon])],c:have.flatMap(k=>SC[k].c)}}
+function reassignSignals(){const rs=nav?[nav.r]:routes;if(!rs.length)return;const d=localSignals(tilesFor(rs));
+  rs.forEach(r=>{if(r.walk)return;assignSignals(r,d.n);assignCams(r,d.c);if(r.sigState!=='pending')r.sigState='ok'});
+  if(!nav){const cur=routes[sel];routes.sort((a,b)=>score(a)-score(b));sel=routes.indexOf(cur);renderList()}drawRoutes()}
 /* baixa antecipadamente os semáforos num quadrado de ~10 km ao seu redor */
 function prefetchAround(p){const i0=Math.floor(p.lat/TS),j0=Math.floor(p.lon/TS),keys=[];
   for(let i=-2;i<=2;i++)for(let j=-2;j<=2;j++)keys.push((i0+i)+':'+(j0+j));fetchTiles(keys).catch(()=>{})}
@@ -672,7 +695,7 @@ function bboxOk(r){let a=90,b=-90,c=180,d=-180;for(const p of r.pts){if(p[0]<a)a
   const pad=.0004;return n=>!(n[0]<a-pad||n[0]>b+pad||n[1]<c-pad||n[1]>d+pad)}
 function assignSignals(r,nodes){
   const ok=bboxOk(r),hits=[];
-  for(const n of nodes){if(!ok(n))continue;const pr=projNear(r,n[0],n[1]);if(pr.d<22)hits.push({lat:n[0],lon:n[1],off:pr.off})}
+  for(const n of nodes){if(!ok(n))continue;const pr=projNear(r,n[0],n[1]);if(pr.d<30)hits.push({lat:n[0],lon:n[1],off:pr.off})}
   hits.sort((x,y)=>x.off-y.off);
   const cl=[];for(const h of hits){const l=cl[cl.length-1];if(l&&h.off-l.end<70){l.end=h.off;continue}cl.push({lat:h.lat,lon:h.lon,off:h.off,end:h.off})}
   r.sig=cl;r.nSig=cl.length;
@@ -737,9 +760,19 @@ const ATYPES=[['buraco','Buraco'],['blitz','Blitz'],['radar','Radar móvel'],['s
 const aLabel=t=>(ATYPES.find(x=>x[0]===t)||[0,'Alerta'])[1];
 function drawAlerts(){setD('alerts',fc(DB.alerts.map(a=>pf(a.lat,a.lon,{id:a.id,t:aLabel(a.type)+' · marcado em '+new Date(a.ts).toLocaleDateString('pt-BR')}))))}
 function matchAlerts(r){r.alerts=DB.alerts.map(a=>{const pr=projNear(r,a.lat,a.lon);return pr.d<30?{...a,off:pr.off}:null}).filter(Boolean).sort((a,b)=>a.off-b.off)}
+function addMySignal(lat,lon){DB.mySig.push({id:uid(),lat:+lat.toFixed(6),lon:+lon.toFixed(6),ts:Date.now()});saveDB();reassignSignals();
+  toast('Semáforo adicionado. Ele passa a contar em todas as rotas.')}
+async function onLongPress(lat,lon){
+  const opts=[{v:'sig',l:'Adicionar semáforo que falta aqui'},{v:'alert',l:'Marcar um alerta aqui'}];if(!nav&&!rec)opts.push({v:'dest',l:'Ir para este ponto'});
+  const c=await askChoice('Este ponto do mapa','',opts);
+  if(c==='sig')addMySignal(lat,lon);
+  else if(c==='alert'){const t=await askChoice('Tipo de alerta','',ATYPES.map(([v,l])=>({v,l})));if(t){DB.alerts.push({id:uid(),lat:+lat.toFixed(6),lon:+lon.toFixed(6),type:t,ts:Date.now()});saveDB();drawAlerts();if(nav)matchAlerts(nav.r);toast('Alerta marcado.')}}
+  else if(c==='dest'){dest={lat,lon,label:'Ponto no mapa'};$('to').value='Ponto no mapa';activeTrip=null;placeDest();go()}
+}
 async function markAlert(){
   const p=vehPos();if(!p){toast('Sem posição do GPS.');return}
-  const t=await askChoice('Marcar alerta aqui','Você vai ser avisado sempre que passar perto deste ponto.',ATYPES.map(([v,l])=>({v,l})));if(!t)return;
+  const t=await askChoice('Marcar aqui','Você vai ser avisado sempre que passar perto deste ponto.',[{v:'__sig',l:'Semáforo que o app não mostra'},...ATYPES.map(([v,l])=>({v,l}))]);if(!t)return;
+  if(t==='__sig'){addMySignal(p.lat,p.lon);say('Semáforo adicionado.',1);return}
   DB.alerts.push({id:uid(),lat:+p.lat.toFixed(6),lon:+p.lon.toFixed(6),type:t,ts:Date.now()});saveDB();drawAlerts();if(nav)matchAlerts(nav.r);
   toast('Alerta marcado: '+aLabel(t));say('Alerta marcado.',1);
 }
@@ -1008,6 +1041,9 @@ function drawRoutes(fit){
   setD('sigs',fc(r&&r.sig?r.sig.filter(s=>!(nav&&s.off<=nav.off)).map(s=>{const L2=learned(s);
     return pf(s.lat,s.lon,{c:sigColor(s),r:L2&&L2.avg>=40?7:5,t:L2?`Semáforo · espera média ${Math.round(L2.avg)} s (${L2.n} passagens)`:'Semáforo ainda sem medição'})}):[]));
   setD('cams',fc(r&&r.cams?r.cams.filter(c=>!(nav&&c.off<=nav.off)).map(c=>pf(c.lat,c.lon,{t:'Radar'+(c.max?' · limite '+c.max+' km/h':'')})):[]));
+  if(S.showAll&&r&&!r.walk){const tk=tilesFor([r]),pts=tk.flatMap(k=>SC[k]&&SC[k].n?SC[k].n:[]);
+    setD('allsig',fc([...pts.map(n=>pf(n[0],n[1],{t:'Semáforo do OpenStreetMap'})),...DB.mySig.map(m=>pf(m.lat,m.lon,{u:1,id:m.id,t:'Semáforo adicionado por você'}))]))}
+  else setD('allsig',S.showAll?fc(DB.mySig.map(m=>pf(m.lat,m.lon,{u:1,id:m.id,t:'Semáforo adicionado por você'}))):EMPTY);
   if(fit&&r)fitPts(r.pts);
 }
 function renderList(){
@@ -1388,7 +1424,7 @@ try{speechSynthesis.onvoiceschanged=fillVoices}catch(e){}
 function cfgUI(){const g=$('engine').value==='google';$('gBox').hidden=!g;$('sysBox').hidden=g;$('cartoBox').hidden=$('mapStyle').value!=='carto'}
 function learnInfo(){const all=Object.values(DB.sig).flat(),m=all.filter(e=>e.n>=2),slow=m.filter(e=>e.w/e.n>=40).length;
   const trips=DB.trips.reduce((a,t)=>a+t.log.length,0);
-  $('learnInfo').textContent=`${m.length} semáforo(s) com tempo medido (${slow} demorado${slow===1?'':'s'}), ${DB.trips.length} rota(s) salva(s), ${trips} viagem(ns) no histórico, ${DB.alerts.length} alerta(s) seu(s). Os dados ficam só neste navegador: exporte de vez em quando para não perder.`}
+  $('learnInfo').textContent=`${m.length} semáforo(s) com tempo medido (${slow} demorado${slow===1?'':'s'}), ${DB.trips.length} rota(s) salva(s), ${trips} viagem(ns) no histórico, ${DB.alerts.length} alerta(s) seu(s), ${DB.mySig.length} semáforo(s) adicionado(s) por você. Os dados ficam só neste navegador: exporte de vez em quando para não perder.`}
 function openCfg(){
   $('keyIn').value=S.key;$('gkeyIn').value=S.gkey;$('engine').value=S.engine;$('style').value=S.style;$('cartoIn').value=S.cartoKey;$('mapStyle').value=S.mapStyle;$('cartoStyle').value=S.cartoStyle;
   $('rodOn').checked=S.rod;$('plate').value=S.plate;
@@ -1415,6 +1451,7 @@ $('cfgSave').onclick=()=>{const old={key:S.key,map:S.mapStyle,ck:S.cartoKey,cs:S
   drawZone();updateHere();if(routes.length&&!nav){routes.forEach(r=>rodCheck(r));routes.sort((a,b)=>score(a)-score(b));sel=0;drawRoutes();renderList()}
   toast('Configurações salvas.')};
 $('cfgBtn').onclick=openCfg;
+$('ovClear').onclick=()=>{SC={};LS.set('sigcache',SC);$('ovOut').textContent='Semáforos guardados apagados. Eles serão baixados de novo na próxima rota.';if(lastPos)prefetchAround(lastPos)};
 $('ovTest').onclick=async()=>{
   const out=$('ovOut');out.textContent='Testando…';
   const q='[out:json][timeout:10];node["highway"="traffic_signals"](-23.5620,-46.6600,-23.5600,-46.6540);out qt;';
@@ -1422,7 +1459,7 @@ $('ovTest').onclick=async()=>{
     try{const els=await ovOne(u,q,c.signal);return`✓ ${host(u)} – ${((performance.now()-t0)/1000).toFixed(1).replace('.',',')} s (${els.length} semáforos de teste)`}
     catch(e){return'✕ '+e.message}finally{clearTimeout(t)}}));
   const n=Object.keys(SC).length;
-  out.innerHTML=rows.map(esc).join('<br>')+`<br>${n} região(ões) de ~2 km guardada(s) no celular.`;
+  out.innerHTML=rows.map(esc).join('<br>')+`<br>${n} região(ões) de ~2 km guardada(s) no celular · ${DB.mySig.length} semáforo(s) adicionado(s) por você.`;
 };
 $('exportBtn').onclick=()=>{const b=new Blob([JSON.stringify(DB)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(b);
   a.download='rota-verde-historico-'+new Date().toLocaleDateString('pt-BR').replace(/\//g,'-')+'.json';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)};
@@ -1430,7 +1467,7 @@ $('importBtn').onclick=()=>$('importIn').click();
 $('importIn').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
   try{const d=JSON.parse(await f.text());if(!d||!Array.isArray(d.trips)||typeof d.sig!=='object')throw 0;
     if(await askConfirm('Importar histórico?','Os dados atuais deste navegador serão substituídos pelos do arquivo.')){
-      DB=d;DB.places=DB.places||{};DB.alerts=DB.alerts||[];if(DB.parked===undefined)DB.parked=null;saveDB();activeTrip=null;renderTrips();drawAlerts();placeCar();learnInfo();toast('Histórico importado.')}}
+      DB=d;DB.mySig=DB.mySig||[];DB.places=DB.places||{};DB.alerts=DB.alerts||[];if(DB.parked===undefined)DB.parked=null;saveDB();activeTrip=null;renderTrips();drawAlerts();placeCar();learnInfo();toast('Histórico importado.')}}
   catch(err){toast('Arquivo inválido.')}};
 $('clearLearn').onclick=async()=>{if(await askConfirm('Apagar aprendizado?','Apaga os tempos de semáforo e o histórico de viagens. Rotas salvas, caminhos gravados, lugares e alertas continuam.')){DB.sig={};DB.trips.forEach(t=>t.log=[]);saveDB();learnInfo();toast('Aprendizado apagado.')}};
 
@@ -1441,6 +1478,7 @@ $('pen').oninput=e=>{S.pen=+e.target.value;$('penV').textContent=S.pen+' s';save
 [['avTolls','tollRoads'],['avMotor','motorways'],['avFerry','ferries'],['avUnpaved','unpavedRoads']].forEach(([id,v])=>{
   $(id).checked=S.avoid.includes(v);$(id).onchange=e=>{S.avoid=S.avoid.filter(x=>x!==v);if(e.target.checked)S.avoid.push(v);saveS();if(dest&&routes.length&&!nav)go()}});
 $('sigAlt').checked=S.sigAlt;$('sigAlt').onchange=e=>{S.sigAlt=e.target.checked;saveS();if(dest&&routes.length&&!nav)go()};
+$('showAll').checked=S.showAll;$('showAll').onchange=e=>{S.showAll=e.target.checked;saveS();drawRoutes()};
 $('trafLayer').checked=S.traf;$('trafLayer').onchange=e=>{S.traf=e.target.checked;saveS();setTraffic()};
 $('voiceOpt').checked=S.voice;$('voiceOpt').onchange=e=>{S.voice=e.target.checked;saveS();voiceLbl()};
 const voiceLbl=()=>$('voiceBtn').textContent='Voz: '+(S.voice?'ligada':'desligada');voiceLbl();
