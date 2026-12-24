@@ -238,6 +238,8 @@ body.land.pick #pickRow{width:min(330px,42%)}
 #accSw{display:flex;flex-wrap:wrap;gap:10px;margin:6px 0 4px}
 #accSw button{width:44px;height:44px;border-radius:50%;padding:0;border:3px solid var(--panel);box-shadow:0 0 0 1px var(--line)}
 #accSw button.on{box-shadow:0 0 0 3px var(--ink)}
+#updN{margin:0 0 10px;padding-left:20px;color:var(--mut);font-size:14px}#updN:empty{display:none}
+#updBar{width:100%;height:10px;accent-color:var(--acc)}#updS:empty{display:none}
 #mic.on,#navMic.on{background:var(--bad);color:#fff;animation:pulse 1.2s ease-in-out infinite}
 #mic{padding:10px 12px}#mic svg{width:20px;height:20px;display:block}
 #net{position:fixed;z-index:1500;left:50%;transform:translateX(-50%);bottom:4px;background:#7a4b00;color:#fff;font-size:12px;border-radius:10px;padding:3px 10px;display:none}
@@ -389,6 +391,7 @@ body.off #net{display:block}
   <select id="style"><option value="normal">Normal – instruções, trânsito e avisos</option><option value="chatty">Falante – comenta o trajeto</option><option value="min">Só instruções de manobra</option></select>
   <div class="opt"><span>Velocidade</span><input type="range" id="rate" min="0.8" max="1.4" step="0.05"><b id="rateV"></b></div>
   <button id="testVoice">Testar voz</button>
+  <div id="updBox" hidden><h3>Atualização do app</h3><p id="updV"></p><button id="updChk" style="width:100%">Procurar atualização</button></div>
   <button id="appCfg" style="width:100%;margin-top:8px" hidden>Configurações do app Android (endereço, tela ligada)</button>
   <h3>Histórico e aprendizado</h3>
   <p id="learnInfo"></p>
@@ -433,6 +436,15 @@ body.off #net{display:block}
   <div class="row"><input type="text" id="poiIn" placeholder="Ou digite (ex.: lava-rápido)" autocomplete="off"><button id="poiGo">Buscar</button></div>
   <div id="poiList"></div>
   <div class="actions"><button id="poiClose">Fechar</button></div>
+</div></div>
+
+<div class="modal" id="updM"><div class="box">
+  <h2 id="updT">Nova versão do app</h2>
+  <p id="updP"></p>
+  <ul id="updN"></ul>
+  <progress id="updBar" max="100" value="0" hidden></progress>
+  <p id="updS" role="status"></p>
+  <div class="actions"><button id="updNo">Depois</button><button id="updYes" class="pri">Atualizar agora</button></div>
 </div></div>
 
 <div class="modal" id="nearM"><div class="box">
@@ -2157,6 +2169,34 @@ renderTrips();renderStops();drawAlerts();drawZone();placeCar();startWatch();
 favUI();if(S.veh!=='arrow')loadVeh();if(/^#rota=/.test(location.hash))readLink();else offerResume();
 try{navigator.storage?.persist?.().catch(()=>{})}catch(e){}
 if(APP)setTimeout(()=>{if(bkDue()&&!nav)doBackup(true)},8000);
+/* ================= atualização do app Android ================= */
+const UPD={busy:false,info:null};
+const appCode=()=>{try{return window.Android.versionCode?window.Android.versionCode():({'1.0':1,'1.1':2,'1.2':3})[window.Android.version()]||1}catch(e){return 1}};
+const calm=()=>!nav&&!rec&&![...document.querySelectorAll('.modal')].some(m=>getComputedStyle(m).display!=='none')&&getComputedStyle($('load')).display==='none';
+async function updCheck(manual){
+  if(!APP||UPD.busy)return;
+  let j;try{const r=await fetch('versao.json?t='+Date.now(),{cache:'no-store'});if(!r.ok)throw new Error('resposta '+r.status);j=await r.json()}
+  catch(e){if(manual)toast('Não deu para procurar: '+e.message);return}
+  if(!(j.codigo>appCode())||!/^[A-Za-z0-9._-]+\.apk$/.test(j.apk||'')||!/^[0-9a-f]{64}$/.test(j.sha256||'')){if(manual)toast('Você já tem a versão mais nova.');return}
+  const l=LS.get('updlater',{});if(!manual&&((l.c===j.codigo&&Date.now()-l.t<864e5)||!calm()))return;
+  if(manual)closeM('cfg');UPD.info=j;
+  $('updT').textContent='Nova versão do app: '+j.nome;$('updP').textContent=`Você tem a ${window.Android.version()}. O download tem ${Math.max(1,Math.round(j.tamanho/1024))} KB, e seus dados continuam.`;
+  $('updN').innerHTML=(j.notas||[]).slice(0,6).map(n=>`<li>${esc(String(n))}</li>`).join('');
+  $('updBar').hidden=true;$('updS').textContent='';$('updYes').disabled=false;$('updYes').textContent='Atualizar agora';$('updNo').textContent='Depois';$('updM').style.display='flex';
+}
+window.__upd=(st,d)=>{const s=$('updS'),b=$('updBar');b.hidden=st!=='baixando'&&st!=='instalando';
+  if(st==='permissao')s.textContent='Ative "Permitir desta fonte" para o Rota Verde e volte para cá.';
+  else if(st==='baixando'){b.value=+d||0;s.textContent='Baixando… '+(+d||0)+'%'}
+  else if(st==='instalando'){b.value=100;s.textContent='Arquivo conferido. Confirme em "Atualizar" ou "Instalar" na tela do Android.'}
+  else{UPD.busy=false;$('updYes').disabled=false;$('updYes').textContent='Tentar de novo';$('updNo').textContent='Fechar';
+    s.textContent=st==='pronto'?'Atualizado. Abra o app de novo.':st==='cancelado'?'Instalação cancelada.':'Não deu certo: '+d+'.'}};
+$('updYes').onclick=()=>{const j=UPD.info;if(!j||UPD.busy)return;
+  if(window.Android.updateApp){UPD.busy=true;$('updYes').disabled=true;$('updS').textContent='Preparando…';window.Android.updateApp('https://igorlelis1-afk.github.io/Rota-Verde/apk/'+j.apk,j.sha256)}
+  else{$('updS').textContent='Esta versão ainda não se atualiza sozinha. O navegador vai baixar o arquivo: abra-o e toque em Instalar. Da próxima vez será direto pelo app.';location.href='https://github.com/igorlelis1-afk/Rota-Verde/raw/main/apk/'+j.apk}};
+$('updNo').onclick=()=>{if(UPD.info)LS.set('updlater',{c:UPD.info.codigo,t:Date.now()});closeM('updM')};
+$('updChk').onclick=()=>updCheck(true);
+if(APP){$('updBox').hidden=false;$('updV').textContent='Versão instalada: '+window.Android.version()+'. O app procura versões novas sozinho e sempre pergunta antes de baixar.';
+  setTimeout(()=>updCheck(),6000);setInterval(()=>updCheck(),18e5)}
 if(!S.key)openCfg();
 }
 </script>

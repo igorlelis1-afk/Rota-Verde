@@ -1,0 +1,11 @@
+{
+ "codigo": 4,
+ "nome": "1.3",
+ "apk": "RotaVerde-1.3.apk",
+ "sha256": "d82e6112f3fd3830f8d70da8bd06b6aa1a4d77a7ad775fac72704e7f7f83a868",
+ "tamanho": 28768,
+ "notas": [
+  "O app avisa quando há versão nova e se atualiza depois da sua autorização",
+  "Ícone novo: seta sobre o mapa"
+ ]
+}
