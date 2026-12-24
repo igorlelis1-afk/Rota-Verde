@@ -1,11 +1,11 @@
 {
- "codigo": 4,
- "nome": "1.3",
- "apk": "RotaVerde-1.3.apk",
- "sha256": "d82e6112f3fd3830f8d70da8bd06b6aa1a4d77a7ad775fac72704e7f7f83a868",
- "tamanho": 28768,
+ "codigo": 5,
+ "nome": "1.4",
+ "apk": "RotaVerde-1.4.apk",
+ "sha256": "e55cfcca92a8395f0b472ec4e74a095029c02527a40db1cca9b8e1b8a921f952",
+ "tamanho": 34728,
  "notas": [
-  "O app avisa quando há versão nova e se atualiza depois da sua autorização",
-  "Ícone novo: seta sobre o mapa"
+  "As chaves de API ficam guardadas no app, criptografadas, e não mais no site",
+  "Numa instalação nova, as chaves são pedidas antes de entrar"
  ]
 }
